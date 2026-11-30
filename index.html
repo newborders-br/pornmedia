@@ -716,6 +716,18 @@ dialog::backdrop{background:rgba(29,27,23,.25)}
           <div class="stepper"><button type="button" id="rgFotoM">−</button><input id="rgFotos" inputmode="numeric" pattern="[0-9]*" value="0"><button type="button" id="rgFotoP">+</button></div>
         </div>
 
+        <div class="mrow">
+          <span class="lbl">Bônus · gozou dentro · multiplica os pontos</span>
+          <div class="chips-pick" id="rgBonus">
+            <button type="button" data-bon="0" class="on">não</button>
+            <button type="button" data-bon="5">+5%</button>
+            <button type="button" data-bon="20">+20%</button>
+            <button type="button" data-bon="30">+30%</button>
+            <button type="button" data-bon="m">outro</button>
+          </div>
+          <input id="rgBonusM" inputmode="decimal" placeholder="% do bônus" class="hide" style="max-width:160px">
+        </div>
+
         <button type="button" class="mmais" id="rgMais" aria-expanded="false">Mais campos</button>
         <div class="hide" id="rgExtra">
           <div class="mrow">
@@ -751,7 +763,7 @@ dialog::backdrop{background:rgba(29,27,23,.25)}
     </div>
     <div id="regColar" class="hide">
       <div class="card">
-        <div class="fld"><textarea id="impText" placeholder="Cole aqui direto da planilha, com o cabeçalho junto."></textarea><div class="mhint" style="margin-top:8px">Colunas pelo nome do cabeçalho, em qualquer ordem: Data · Atores · Duracao · Plataforma · Produtora · Skip · Score · Fotos · <b>Código</b> (ou <b>Obra</b>). Com a coluna de código, cole sempre com o cabeçalho.</div></div>
+        <div class="fld"><textarea id="impText" placeholder="Cole aqui direto da planilha, com o cabeçalho junto."></textarea><div class="mhint" style="margin-top:8px">Colunas pelo nome do cabeçalho, em qualquer ordem: Data · Atores · Duracao · Plataforma · Produtora · Skip · Score · Fotos · Nivel · Bonus · <b>Código</b> (ou <b>Obra</b>). Com a coluna de código, cole sempre com o cabeçalho.</div></div>
         <div class="ex">Data	Produtora	Atores	Duracao	Skip	Score	Plataforma
 12/08/2026	Produtora	Nome; Outro nome	0:26:31	0:15:10	48	PC-OFF
 18/08/2026	-	Nome	0:24:00	-	-	Twitter</div>
@@ -1062,6 +1074,7 @@ const LIVE_RULES={
   'tv full':{kind:'secondsDivisor',value:5,label:'5s = 1 ponto',skip:true},
   'PornMedia':{kind:'secondsDivisor',value:10,label:'10s = 1 ponto · foto = 1',fotos:true},
   'pc-onr':{kind:'secondsDivisor',value:15,label:'15s = 1 ponto',skip:true,fotos:true},
+  'cabine':{kind:'secondsDivisor',value:7.5,label:'7,5s = 1 ponto · 8 pts/min',skip:true,fotos:true},
   /* Telegram é UMA plataforma. O nível entra multiplicando o tempo na digitação:
      nível 1 = tempo como é · nível 2 = ×2 · nível 3 = ×3. */
   'telegram':{kind:'secondsDivisor',value:20,label:'20s = 1 ponto · nível entra no tempo (×1 ×2 ×3)',fotos:true},
@@ -1274,7 +1287,34 @@ function allOfActor(aid){return Object.values(GAME.media).filter(m=>!m.deleted&&
 function actorSize(aid){return Object.values(GAME.media).filter(m=>!m.deleted&&m.actorId===aid&&inLiga(m)).length;}
 function isBig(aid){return actorSize(aid)>=DUEL_MIN;}
 function duelActors(){const s=new Set();availMedia().forEach(m=>s.add(m.actorId));return[...s].filter(id=>GAME.actors[id]&&isBig(id));}
-function sorteioPool(){return availMedia().filter(m=>!isBig(m.actorId));}
+/* Ator de duelo (DUEL_MIN+ mídias) manda UMA mídia pro sorteio: sorteada entre as
+   REP_TOP de maior ELO dele, fixa até a Nova rodada. Ela corre por fora do duelo —
+   perder (ou nem duelar) não tira ela do sorteio, e o sorteio não tira ela do duelo.
+   O controle dela é sorteioUsed, separado do usedMediaIds do duelo. */
+const REP_TOP=4;
+function sorteioUsedSet(){return new Set(GAME.sessions.current.sorteioUsed||[]);}
+function repMedia(){
+  const cur=GAME.sessions.current;if(!cur.reps)cur.reps={};
+  const big=[...new Set(Object.values(GAME.media).filter(m=>!m.deleted&&m.actorId&&inLiga(m)).map(m=>m.actorId))].filter(id=>GAME.actors[id]&&isBig(id));
+  const out=[];let mudou=false;
+  big.forEach(aid=>{
+    const k=liga+':'+aid;let m=GAME.media[cur.reps[k]];
+    if(!m||m.deleted||m.actorId!==aid||!inLiga(m)){
+      const top=allOfActor(aid).slice(0,REP_TOP);if(!top.length)return;
+      m=top[Math.floor(Math.random()*top.length)];cur.reps[k]=m.id;mudou=true;
+    }
+    out.push(m);
+  });
+  if(mudou)saveGameSoon();
+  return out;
+}
+function isRep(m){return !!(m&&m.actorId&&isBig(m.actorId));}
+/* disponível pro sorteio: representante olha sorteioUsed; o resto, o usado da rodada */
+function livreNoSorteio(id){const m=GAME.media[id];if(!m)return false;return isRep(m)?!sorteioUsedSet().has(id):!usedSet().has(id);}
+function sorteioPool(){
+  const su=sorteioUsedSet();
+  return [...availMedia().filter(m=>!isBig(m.actorId)),...repMedia().filter(m=>!m.skipped&&!su.has(m.id))];
+}
 /* Cada ator duela uma vez por rodada e cada mídia é sorteada uma vez.
    Consumir = marcar todo o acervo do ator como usado; ele some do sorteio de duelos. */
 function burnActor(aid){markUsed(allOfActor(aid).map(m=>m.id));}
@@ -1485,8 +1525,7 @@ function novoTurno(){
 }
 function drawSorteio(){
   if(!phase||phase.v!==2)return null;
-  const usados=usedSet();
-  const ativos=()=>phase.roster.filter(id=>phaseValid(id)&&!usados.has(id)&&faseAtiva(id));
+  const ativos=()=>phase.roster.filter(id=>phaseValid(id)&&livreNoSorteio(id)&&faseAtiva(id));
   let pool=ativos();
   if(!pool.length){if(!novoTurno())return null;pool=ativos();}
   if(!pool.length)return null;
@@ -1504,7 +1543,12 @@ function nextSorteio(){
 }
 function endSorteio(){
   /* só aqui o sorteio consome a rodada: tudo que apareceu fica usado até a Nova rodada */
-  if(phase?.type==='sorteio')markUsed(Object.keys(phase.app||phase.keep||{}));
+  if(phase?.type==='sorteio'){
+    const ids=Object.keys(phase.app||phase.keep||{}).filter(id=>GAME.media[id]);
+    const reps=ids.filter(id=>isRep(GAME.media[id]));
+    markUsed(ids.filter(id=>!reps.includes(id)));
+    GAME.sessions.current.sorteioUsed=[...new Set([...(GAME.sessions.current.sorteioUsed||[]),...reps])];
+  }
   const turnos=phase?.turno||0,pts=phase?.pts||0;
   phase=null;phaseStash[liga+':sorteio']=null;savePhase();saveSessionNow();
   const fim=`<b class="big">Sorteio encerrado.</b><br>${turnos} turno${turnos===1?'':'s'} · +${fmtNum(pts)} pts.<br>`;
@@ -1515,8 +1559,8 @@ function startSorteio(){
   const pool=sorteioPool();
   if(!pool.length){
     phase=null;savePhase();
-    const existe=Object.values(GAME.media).some(m=>!m.deleted&&m.actorId&&inLiga(m)&&!isBig(m.actorId));
-    if(!existe)showEmpty(`O sorteio é dos atores com menos de ${DUEL_MIN} mídias${liga==='main'?'':' na liga '+LIGAS[liga]}, e no momento não há nenhum.`);
+    const existe=Object.values(GAME.media).some(m=>!m.deleted&&m.actorId&&inLiga(m));
+    if(!existe)showEmpty(`O sorteio é dos atores com menos de ${DUEL_MIN} mídias, mais uma mídia de cada ator de duelo${liga==='main'?'':', na liga '+LIGAS[liga]}. No momento não há nenhuma.`);
     else if(duelActors().length>=2)showEmpty(`Sorteio esgotado nesta rodada.<br>Ainda há <b>${duelActors().length}</b> atores no Duelo.`+roundLine());
     else showRoundEnd();
     return;
@@ -1635,7 +1679,7 @@ function renderPhase(){
   if(!phase)return;
   // cada mídia compete uma vez: quando todas já foram pontuadas/dispensadas, a fase fecha sozinha
   if(phase.type==='sorteio'){
-    if(!phaseValid(phase.cur)||usedSet().has(phase.cur)||resolvidaNaFase(phase.cur))return nextSorteio();
+    if(!phaseValid(phase.cur)||!livreNoSorteio(phase.cur)||resolvidaNaFase(phase.cur))return nextSorteio();
   }
   if(phase.type==='c2bb'){
     if(!phaseValid(phase.cur)||phase.dismissed[phase.cur])return nextC2();
@@ -1857,7 +1901,7 @@ $('#newRound').onclick=()=>{
   stopVideos($('#carStage'));
   if(liga==='c2bb'){phase=null;phaseStash['c2bb:c2bb']=null;savePhase();startC2();return;}   // C2BB não tem rodada: só começa outra sessão
   if(phase?.type==='sorteio')endSorteio();
-  GAME.sessions.current.usedMediaIds=[];lsSaveUsed();phase=null;
+  GAME.sessions.current.usedMediaIds=[];GAME.sessions.current.sorteioUsed=[];GAME.sessions.current.reps={};lsSaveUsed();phase=null;
   Object.keys(phaseStash).forEach(k=>{if(!k.startsWith('c2bb:'))phaseStash[k]=null;});
   savePhase();saveSessionNow();nextDuel();
 };
@@ -2859,13 +2903,16 @@ function splitActors(s){return cleanCell(s).split(/[;,/]|\s+e\s+/).map(x=>cleanC
    Nada de digitar "0:26:31" num teclado de telefone: minuto e segundo em campos
    separados, plataforma e nomes no toque, e o nível do telegram multiplicando o
    tempo aqui na digitação, como ele já faz com os bônus. */
-let regSel=[],regPlat='pc-onr',regNivel=1;
+let regSel=[],regPlat='pc-onr',regNivel=1,regBon='0';
 const toSec=(m,sg)=>Math.max(0,(parseInt(m,10)||0)*60+(parseInt(sg,10)||0));
 function regDur(){return toSec($('#rgMin').value,$('#rgSeg').value);}
 function regSkip(){return toSec($('#rgSkipMin').value,$('#rgSkipSeg').value);}
 function setDur(sec){sec=Math.max(0,Math.round(sec));$('#rgMin').value=sec?Math.floor(sec/60):'';$('#rgSeg').value=sec?String(sec%60).padStart(2,'0'):'';}
+/* bônus em fração: '20' → 0.2 · 'm' lê o campo manual (aceita 12,5 ou 12,5%) */
+function regBonus(){if(regBon==='m'){const x=parseNumber($('#rgBonusM').value);return x>0?x/100:0;}return (+regBon||0)/100;}
+function fmtBonus(b){return b>0?'+'+String(+(b*100).toFixed(1)).replace('.',',')+'%':'';}
 function ehTelegram(){return String(regPlat).toLowerCase()==='telegram';}
-function temScore(){return ['pc-on','pc-off'].includes(String(regPlat).toLowerCase());}
+function temScore(){return ['pc-on','pc-off','cabine'].includes(String(regPlat).toLowerCase());}
 
 function fillPlats(){
   $('#rgPlats').innerHTML=regPlats().map(k=>
@@ -2910,10 +2957,12 @@ function regCompute(){
   const nomes=regSel.length?regSel.slice():((prod&&prod!=='-')?[prod]:[]);
   const sc=cleanCell($('#rgScore').value);
   const temAlgo=dur>0||fotos>0;
-  const pts=temAlgo?sessPoints(segTot,regPlat):null;
+  const bonus=regBonus();
+  const base=temAlgo?sessPoints(segTot,regPlat):null;
+  const pts=base==null?null:base*(1+bonus);
   const cod=cleanCell($('#rgCod').value).replace(/\s+/g,'');
   return{data,plat:regPlat,nomes,tipo:regSel.length?'Ator':'Studio',prod:prod==='-'?'':prod,
-    dur,skip,fotos,net,segTot,mult,cod,
+    dur,skip,fotos,net,segTot,mult,cod,bonus,
     score:(!sc||sc==='-')?null:parseNumber(sc),pts,
     ok:!!(data&&nomes.length&&temAlgo&&pts>0)};
 }
@@ -2939,6 +2988,7 @@ function regPreview(){
     let txt=partes.join(' + ');
     if(c.mult>1)txt=`(${txt}) × ${c.mult} do nível = <b>${fmtHMS(c.segTot)}</b>`;
     bits.push(txt);
+    if(c.pts!=null&&c.bonus>0)bits.push(`${fmtNum(c.pts/(1+c.bonus))} pts ${fmtBonus(c.bonus)} de bônus`);
     if(c.pts!=null)bits.push(`<b class="big">${fmtNum(c.pts)} pts</b>${c.nomes.length>1?` por ator · ${fmtNum(c.pts*c.nomes.length)} no total`:''}`);
   }
   if(!c.data)bits.push('<span class="er">Escolha a data.</span>');
@@ -2962,6 +3012,10 @@ $('#rgDias').onclick=e=>{const b=e.target.closest('[data-dia]');if(!b)return;
 $('#rgData').addEventListener('change',()=>{fillDias();regPreview();});
 $('#rgNivel').onclick=e=>{const b=e.target.closest('[data-niv]');if(!b)return;
   regNivel=+b.dataset.niv;$('#rgNivel').querySelectorAll('[data-niv]').forEach(x=>x.classList.toggle('on',+x.dataset.niv===regNivel));regPreview();};
+$('#rgBonus').onclick=e=>{const b=e.target.closest('[data-bon]');if(!b)return;
+  regBon=b.dataset.bon;$('#rgBonus').querySelectorAll('[data-bon]').forEach(x=>x.classList.toggle('on',x===b));
+  $('#rgBonusM').classList.toggle('hide',regBon!=='m');if(regBon==='m')$('#rgBonusM').focus();regPreview();};
+$('#rgBonusM').addEventListener('input',regPreview);
 $('#rgSug').onclick=e=>{const b=e.target.closest('[data-add-nome]');if(!b)return;
   const n=b.dataset.addNome.trim();
   if(n&&!regSel.includes(n))regSel.push(n);
@@ -2986,10 +3040,11 @@ $('#rgAdd').onclick=()=>{
   c.nomes.forEach(nome=>LEDGER.events.push({id:uid('ss'),nome,tipo:c.tipo,ponto:c.pts,dataBR:c.data,
     plataforma:c.plat,score:c.score,titulo:c.prod,modo:'sessao',assistido_seg:c.segTot,
     skipado_seg:c.skip,duracao_video_seg:c.dur,fotos:c.fotos||0,score_aplicavel:'',
-    codigo:cod,nivel:ehTelegram()?regNivel:undefined,source:'import-sessao'}));
+    codigo:cod,nivel:ehTelegram()?regNivel:undefined,bonus:c.bonus||undefined,source:'import-sessao'}));
   toast('+'+fmtNum(c.pts*c.nomes.length),c.nomes.join(', ')+(cod?' · obra '+cod:''));
   regSel=[];setDur(0);['rgSkipMin','rgSkipSeg','rgScore','rgCod'].forEach(id=>$('#'+id).value='');
-  $('#rgFotos').value='0';regNivel=1;
+  $('#rgFotos').value='0';regNivel=1;regBon='0';$('#rgBonusM').value='';$('#rgBonusM').classList.add('hide');
+  $('#rgBonus').querySelectorAll('[data-bon]').forEach(x=>x.classList.toggle('on',x.dataset.bon==='0'));
   $('#rgNivel').querySelectorAll('[data-niv]').forEach(x=>x.classList.toggle('on',x.dataset.niv==='1'));
   savePontoSoon();refreshAll();renderSel();renderSug();regPreview();
 };
@@ -2997,7 +3052,7 @@ function renderRecent(){
   const box=$('#rgRecent');
   const rows=LEDGER.events.filter(e=>e.modo==='sessao').slice(-14).reverse();
   if(!rows.length){box.innerHTML='<div class="empty">Nada registrado ainda.</div>';return;}
-  box.innerHTML=rows.map(e=>`<div class="rg-row"><span class="d">${escapeHtml(e.dataBR)}</span><span class="n">${escapeHtml(e.nome)} <small>· ${escapeHtml(e.plataforma)}${e.nivel>1?' ×'+e.nivel:''}${e.titulo?' · '+escapeHtml(e.titulo):''}${e.codigo?' · '+escapeHtml(e.codigo):''}</small></span><span class="p">+${fmtNum(e.ponto)}</span><button class="x" data-del="${e.id}" aria-label="Apagar">✕</button></div>`).join('');
+  box.innerHTML=rows.map(e=>`<div class="rg-row"><span class="d">${escapeHtml(e.dataBR)}</span><span class="n">${escapeHtml(e.nome)} <small>· ${escapeHtml(e.plataforma)}${e.nivel>1?' ×'+e.nivel:''}${e.bonus>0?' · bônus '+fmtBonus(e.bonus):''}${e.titulo?' · '+escapeHtml(e.titulo):''}${e.codigo?' · '+escapeHtml(e.codigo):''}</small></span><span class="p">+${fmtNum(e.ponto)}</span><button class="x" data-del="${e.id}" aria-label="Apagar">✕</button></div>`).join('');
   box.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{LEDGER.events=LEDGER.events.filter(x=>x.id!==b.dataset.del);savePontoSoon();refreshAll();});
 }
 
@@ -3035,7 +3090,7 @@ function parseSessions(raw){
   const head=splitDelimited(lines[0],sep).map(x=>cleanCell(x).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''));
   const col=pre=>head.findIndex(x=>x.startsWith(pre));
   let iA=col('ator'),iD=col('dura'),iData=col('data'),iProd=col('produt'),iSkip=col('skip'),iScore=col('score'),iPlat=col('plataf');
-  const iFoto=col('foto');
+  const iFoto=col('foto'),iBon=col('bonus'),iNiv=col('nivel');
   /* A coluna da obra entra por 'cod...' ou por 'obra...': a prévia chama de Obra e a
      planilha costuma chamar de Código, e perder a coluna por causa do nome é o erro
      mais caro aqui — some o agrupamento do gangbang sem avisar nada. */
@@ -3073,9 +3128,15 @@ function parseSessions(raw){
     r.dur=d.sec;r.skip=sk.sec;if(d.flag)r.flags.push(d.flag);if(sk.flag)r.flags.push('skip '+sk.flag);
     if(r.dur==null&&!r.fotos)r.flags.push('duração inválida');
     const sc=iScore>=0?cleanCell(c[iScore]):'';r.score=(!sc||sc==='-')?null:parseNumber(sc);
-    r.net=Math.max(0,(r.dur||0)-(r.skip||0))+r.fotos*SEG_FOTO;
+    /* Nivel multiplica o tempo (telegram), como no Registrar. Bonus multiplica os pontos:
+       aceita 20, 20% ou 0,2 — até 1 é lido como fração. */
+    r.nivel=iNiv>=0?Math.max(1,Math.round(parseNumber(c[iNiv])||1)):1;
+    const bv=iBon>=0?parseNumber(c[iBon]):0;
+    r.bonus=bv>1?bv/100:bv>0?bv:0;
+    r.net=(Math.max(0,(r.dur||0)-(r.skip||0))+r.fotos*SEG_FOTO)*r.nivel;
     const temAlgo=r.dur!=null||r.fotos>0;
     r.pts=temAlgo?sessPoints(r.net,r.plat):null;
+    if(r.pts!=null&&r.bonus>0)r.pts*=1+r.bonus;
     if(temAlgo&&r.pts==null)r.flags.push(`sem régua pra "${r.platRaw||'—'}"`);
     else if(r.pts===0)r.flags.push('0 pontos');
     r.ok=!!(r.data&&r.nomes.length&&(r.dur!=null||r.fotos>0)&&r.pts>0);
@@ -3108,7 +3169,7 @@ function parseSessions(raw){
   out.forEach(r=>{if(r.ok&&r.codGrupo&&contaGrupo[r.codGrupo]===1)
     r.flags.push(`grupo "${r.codGrupo}" só tem esta linha`);});
   out.forEach(r=>{r.warn=r.ok&&r.flags.length>0;});
-  return{list:out,errors,temCod:iCod>=0,rows:out.filter(r=>r.ok).flatMap(r=>r.nomes.map(nome=>({id:uid('ss'),nome,tipo:r.tipo,ponto:r.pts,dataBR:r.data,plataforma:r.plat,score:r.score,titulo:r.prod,modo:'sessao',assistido_seg:r.net,skipado_seg:r.skip,duracao_video_seg:r.dur,fotos:r.fotos||0,score_aplicavel:'',codigo:r.obra||'',source:'import-sessao'})))};
+  return{list:out,errors,temCod:iCod>=0,rows:out.filter(r=>r.ok).flatMap(r=>r.nomes.map(nome=>({id:uid('ss'),nome,tipo:r.tipo,ponto:r.pts,dataBR:r.data,plataforma:r.plat,score:r.score,titulo:r.prod,modo:'sessao',assistido_seg:r.net,skipado_seg:r.skip,duracao_video_seg:r.dur,fotos:r.fotos||0,score_aplicavel:'',codigo:r.obra||'',nivel:r.nivel>1?r.nivel:undefined,bonus:r.bonus||undefined,source:'import-sessao'})))};
 }
 function sessKey(e){return[e.nome,e.dataBR,e.plataforma,Math.round(e.assistido_seg||0),Math.round(e.skipado_seg||0)].join('|').toLowerCase();}
 function renderImpPreview(){
@@ -3122,7 +3183,7 @@ function renderImpPreview(){
   box.style.display='block';
   box.innerHTML=`<div class="sum"><b>${ok.length}</b> linha(s) entram · <b>${fmtNum(tot)} pts</b>${warn.length?` · <span style="color:var(--gold)">${warn.length} pra conferir</span>`:''}${bad.length?` · <span style="color:var(--clay)">${bad.length} não entram</span>`:''}${dup?` · ${dup} já estão no ledger (Adicionar pula)`:''}</div>
   <div class="tw"><table><thead><tr><th>Linha</th><th>Data</th><th>Obra</th><th>Ator</th><th>Plataforma</th><th>Duração</th><th>Skip</th><th>Líquido</th><th>Pts</th><th>Aviso</th></tr></thead><tbody>${
-    S.list.map(r=>`<tr class="${!r.ok?'err':r.warn?'warn':''}"><td class="n">${r.line}</td><td>${r.data||'?'}</td><td class="n">${r.obra?`<b>${escapeHtml(r.obra)}</b>${r.obraNova?' <small>nova</small>':''}`:'<span class="muted">—</span>'}</td><td>${escapeHtml(r.nome||'—')}${r.tipo==='Studio'?' <small>(produtora, fora do ranking)</small>':r.nomes.length>1?` <small>(×${r.nomes.length})</small>`:''}</td><td>${escapeHtml(r.plat)}</td><td class="n">${fmtHMS(r.dur)}</td><td class="n">${fmtHMS(r.skip)}</td><td class="n">${fmtHMS(r.net)}</td><td class="n"><b>${r.pts==null?'—':fmtNum(r.pts)}</b></td><td class="fl">${escapeHtml(r.flags.join(' · '))}</td></tr>`).join('')
+    S.list.map(r=>`<tr class="${!r.ok?'err':r.warn?'warn':''}"><td class="n">${r.line}</td><td>${r.data||'?'}</td><td class="n">${r.obra?`<b>${escapeHtml(r.obra)}</b>${r.obraNova?' <small>nova</small>':''}`:'<span class="muted">—</span>'}</td><td>${escapeHtml(r.nome||'—')}${r.tipo==='Studio'?' <small>(produtora, fora do ranking)</small>':r.nomes.length>1?` <small>(×${r.nomes.length})</small>`:''}</td><td>${escapeHtml(r.plat)}</td><td class="n">${fmtHMS(r.dur)}</td><td class="n">${fmtHMS(r.skip)}</td><td class="n">${fmtHMS(r.net)}</td><td class="n"><b>${r.pts==null?'—':fmtNum(r.pts)}</b>${r.bonus>0?` <small>${fmtBonus(r.bonus)}</small>`:''}${r.nivel>1?` <small>×${r.nivel}</small>`:''}</td><td class="fl">${escapeHtml(r.flags.join(' · '))}</td></tr>`).join('')
   }</tbody></table></div>`;
 }
 let impPrevT=null;
@@ -3150,13 +3211,13 @@ $('#impFile').addEventListener('change',e=>{const f=e.target.files?.[0];if(!f)re
 $('#impClear').addEventListener('click',()=>{$('#impText').value='';renderImpPreview();impButtons();$('#impStatus').textContent='';});
 $('#impAdd').onclick=()=>importDo('add');$('#impReplace').onclick=()=>importDo('replace');
 /* ---------- exportar ---------- */
-const EXP_COLS=['Data','Produtora','Atores','Duracao','Skip','Score','Plataforma','Pontos'];
+const EXP_COLS=['Data','Produtora','Atores','Duracao','Skip','Score','Plataforma','Bonus','Pontos'];
 function fillExpPeriod(){const sel=$('#expPeriod');const cur=sel.value||'all';const ms=monthsWithData().slice().reverse();sel.innerHTML='<option value="all">Tudo</option>'+ms.map(k=>`<option value="${k}">${keyLabel(k)}</option>`).join('');sel.value=[...sel.options].some(o=>o.value===cur)?cur:'all';}
 function expNum(v){const x=Number(v)||0;return Number.isInteger(x)?String(x):String(+x.toFixed(2)).replace('.',',');}
 function expRows(){
   const k=$('#expPeriod').value||'all';
   return LEDGER.events.filter(e=>k==='all'||monthKey(e.dataBR)===k).slice().sort((a,b)=>(parseDateBR(a.dataBR)||0)-(parseDateBR(b.dataBR)||0))
-    .map(e=>[e.dataBR,e.titulo||'-',e.nome,fmtHMS(e.assistido_seg),fmtHMS(e.skipado_seg),e.score==null?'-':expNum(e.score),e.plataforma||'',expNum(e.ponto)]);
+    .map(e=>[e.dataBR,e.titulo||'-',e.nome,fmtHMS(e.assistido_seg),fmtHMS(e.skipado_seg),e.score==null?'-':expNum(e.score),e.plataforma||'',e.bonus>0?fmtBonus(e.bonus):'-',expNum(e.ponto)]);
 }
 function csvCell(v,sep){const s=String(v??'');return(s.includes(sep)||s.includes('"')||/\n/.test(s))?'"'+s.replace(/"/g,'""')+'"':s;}
 $('#expCsv').onclick=()=>{
