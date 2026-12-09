@@ -920,20 +920,40 @@ const blobCache=new Map();
    renova e repete a chamada uma vez. */
 let tokenExp=0,renovando=null,primeiroLogin=true;
 const MARGEM=5*60*1000;   // renova 5 min antes de vencer
+/* F5 sem novo login: o token fica guardado só nesta aba (sessionStorage), nunca no navegador todo,
+   porque LessonHub e Chartcast moram no mesmo endereço e o token abre o Drive inteiro.
+   Recarregar reaproveita o token enquanto ele vale; fechar a aba descarta. */
+const SS_TOKEN='pm3Token';
+function guardaToken(){try{sessionStorage.setItem(SS_TOKEN,JSON.stringify({t:accessToken,exp:tokenExp}));}catch(e){}}
+function esqueceToken(){try{sessionStorage.removeItem(SS_TOKEN);}catch(e){}}
+async function abrePastaInicial(){
+  try{const f=folderId?{id:folderId,name:APP_FOLDER}:await findOrCreateFolder();await openFolder(f.id,f.name);}
+  catch(e){try{const f=await findOrCreateFolder();await openFolder(f.id,f.name);}catch(err){log('Falha ao abrir pasta: '+err.message);}}
+}
+async function restauraSessao(){
+  let s=null;try{s=JSON.parse(sessionStorage.getItem(SS_TOKEN)||'null');}catch(e){}
+  if(!s?.t||!(s.exp-Date.now()>MARGEM)){esqueceToken();return false;}
+  let r;try{r=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',{headers:{Authorization:'Bearer '+s.t}});}
+  catch(e){return false;}   // sem rede: guarda o token e tenta de novo no próximo F5
+  if(!r.ok){esqueceToken();return false;}   // token revogado ou inválido: volta pro botão Conectar
+  accessToken=s.t;tokenExp=s.exp;primeiroLogin=false;
+  setConn(true);agendarRenovacao();log('Sessão do Drive reaproveitada, sem novo login.');
+  await abrePastaInicial();
+  return true;
+}
 function tokenVencendo(){return !accessToken||Date.now()>tokenExp-MARGEM;}
 function ensureToken(){
   if(!window.google?.accounts?.oauth2){log('Google ainda carregando, tente de novo.');toast('…','Google ainda carregando');return false;}
   if(!tokenClient){
     tokenClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPES,callback:async r=>{
       const resolver=renovando?.resolve;renovando=null;
-      if(r.error){log('Erro no login: '+r.error);setConn(false);resolver?.(false);return;}
+      if(r.error){log('Erro no login: '+r.error);esqueceToken();setConn(false);resolver?.(false);return;}
       accessToken=r.access_token;
-      tokenExp=Date.now()+((Number(r.expires_in)||3600)*1000);
+      tokenExp=Date.now()+((Number(r.expires_in)||3600)*1000);guardaToken();
       setConn(true);agendarRenovacao();
       if(!primeiroLogin){log('Sessão do Drive renovada.');resolver?.(true);return;}
       primeiroLogin=false;
-      try{const f=folderId?{id:folderId,name:APP_FOLDER}:await findOrCreateFolder();await openFolder(f.id,f.name);}
-      catch(e){try{const f=await findOrCreateFolder();await openFolder(f.id,f.name);}catch(err){log('Falha ao abrir pasta: '+err.message);}}
+      await abrePastaInicial();
       resolver?.(true);
     }});
   }
@@ -3433,6 +3453,7 @@ addEventListener('keydown',e=>{
 regUI();refreshLight();
 showEmpty('Conecte o Drive e cadastre mídias pra começar.<br>O ranking do Ponto sobe a cada mídia pontuada.',true);
 log('PornMedia 3.0 pronto. Conecte o Drive (precisa estar no domínio autorizado).');
+restauraSessao();
 </script>
 </body>
 </html>
