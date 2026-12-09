@@ -836,8 +836,8 @@ dialog::backdrop{background:rgba(29,27,23,.25)}
   <div class="vp v-act" id="vAct"></div>
   <div class="vp v-ctl" id="vCtl">
     <button class="vt play" id="vcPlay" aria-label="Tocar ou pausar (K)"></button>
-    <button class="vt hs" id="vcBack" aria-label="Voltar 10 s (J)"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-    <button class="vt hs" id="vcFwd" aria-label="Avançar 10 s (L)"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+    <button class="vt hs" id="vcBack" aria-label="Voltar 10 s (←)"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    <button class="vt hs" id="vcFwd" aria-label="Avançar 10 s (→)"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
     <span class="v-time" id="vcTime">0:00 / 0:00</span>
     <div class="v-seek" id="vcSeek"><div class="tr"><i class="bf" id="vcBuf"></i><i class="pl" id="vcPl"></i></div><i class="kn" id="vcKn"></i><span class="tip" id="vcTip">0:00</span></div>
     <button class="vt rep" id="vcRep" aria-label="Repetir (R)" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3"/><path d="M4 11v-1a4 4 0 0 1 4-4h12"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v1a4 4 0 0 1-4 4H4"/></svg></button>
@@ -881,11 +881,9 @@ dialog::backdrop{background:rgba(29,27,23,.25)}
     <dt><span class="kbd">+</span> <span class="kbd">−</span> <span class="kbd">0</span></dt><dd>Zoom · ajustar</dd>
     <dt><span class="kbd">I</span></dt><dd>Painel de informações</dd>
     <dt><span class="kbd">Enter</span></dt><dd>No duelo: este ator vence</dd>
-    <h4>Vídeo</h4>
-    <dt><span class="kbd">K</span></dt><dd>Tocar · pausar (tela cheia)</dd>
-    <dt><span class="kbd">J</span> <span class="kbd">L</span></dt><dd>Voltar · avançar (tela cheia): 10 s a partir de 3 min, proporcional abaixo</dd>
-    <dt><span class="kbd">M</span></dt><dd>Som (tela cheia)</dd>
-    <dt><span class="kbd">R</span></dt><dd>Repetir ao terminar: liga · desliga</dd>
+    <dt><span class="kbd">K</span> <span class="kbd">M</span> <span class="kbd">R</span></dt><dd>Vídeo: tocar ou pausar · som · repetir ao terminar</dd>
+    <dt><span class="kbd">←</span> <span class="kbd">→</span> <span class="kbd">J</span> <span class="kbd">L</span></dt><dd>Voltar · avançar 10 s (proporcional abaixo de 3 min)</dd>
+    <dt><span class="kbd">Shift</span> <span class="kbd">←</span> <span class="kbd">→</span></dt><dd>Com vídeo: passar as mídias</dd>
   </dl>
   <form method="dialog"><button class="btn primary">Fechar</button></form>
 </dialog>
@@ -2194,8 +2192,9 @@ $('#vInfoBtn').onclick=toggleInfo;
    velocidade e som. Volume, mudo e repetir ficam salvos e valem também pro vídeo do carrossel.
    Voltar/avançar: 10 s em vídeo de 3 min ou mais; abaixo disso, proporcional (1:30 → 5 s).
    Repetir começa ligado (tem vídeo de poucos segundos e GIF).
-   Atalhos: K ou clique no vídeo = play/pausa · J/L = voltar/avançar · M = som · R = repetir
-   (R também vale fora da tela cheia, com vídeo no carrossel).
+   Atalhos: K ou clique no vídeo = play/pausa · ← → ou J/L = voltar/avançar · M = som · R = repetir.
+   Com vídeo, Shift + ← → passa de mídia (sem vídeo, ← → passam normalmente).
+   R também vale fora da tela cheia, com vídeo no carrossel.
    Espaço só toca/pausa fora do jogo: no sorteio e no vencedor ele continua pontuando. */
 let resumeAt=null,seekDrag=false;
 const RATES=[1,1.25,1.5,2,0.5];
@@ -2227,7 +2226,7 @@ function syncCtl(){
   $('#vcRate').textContent=String(v.playbackRate).replace('.',',')+'×';
   $('#vcTime').textContent=`${tFmt(t)} / ${tFmt(d)}`;
   const ps=fmtPasso(passo(v));
-  if(ps!==syncCtl.ps){syncCtl.ps=ps;$('#vcBack').setAttribute('aria-label',`Voltar ${ps} (J)`);$('#vcFwd').setAttribute('aria-label',`Avançar ${ps} (L)`);}
+  if(ps!==syncCtl.ps){syncCtl.ps=ps;$('#vcBack').setAttribute('aria-label',`Voltar ${ps} (←)`);$('#vcFwd').setAttribute('aria-label',`Avançar ${ps} (→)`);}
   if(!seekDrag){$('#vcPl').style.width=(f*100)+'%';$('#vcKn').style.left=(f*100)+'%';}
   let buf=0;try{for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=t+.5)buf=Math.max(buf,v.buffered.end(i));}catch(e){}
   $('#vcBuf').style.width=(d?buf/d*100:0)+'%';
@@ -2334,8 +2333,8 @@ function viewerKey(e){
   const k=e.key;bumpIdle();
   if(curVideo()&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
     if(k==='k'||k==='K'||(k===' '&&vCtx.kind!=='phase')){e.preventDefault();togglePlay();return;}
-    if(k==='j'||k==='J'){e.preventDefault();pula(-1);return;}
-    if(k==='l'||k==='L'){e.preventDefault();pula(1);return;}
+    if(k==='j'||k==='J'||(k==='ArrowLeft'&&!e.shiftKey)){e.preventDefault();pula(-1);return;}
+    if(k==='l'||k==='L'||(k==='ArrowRight'&&!e.shiftKey)){e.preventDefault();pula(1);return;}   // Shift + seta passa de mídia
     if(k==='m'||k==='M'){e.preventDefault();toggleMute();return;}
     if(k==='r'||k==='R'){e.preventDefault();toggleRepete();return;}
   }
