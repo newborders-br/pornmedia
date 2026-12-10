@@ -368,6 +368,26 @@ main{min-width:0}
 .atile .foot .n{display:block;font:400 14px/1.15 var(--serif);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .atile .foot .a{display:block;font:600 9px/1 var(--sans);letter-spacing:.12em;text-transform:uppercase;opacity:.85;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .atile.lib .b-br{bottom:auto;top:8px;right:8px}
+/* perfil: marcar mídias do acervo pra mudar de liga */
+.atile .ck{position:absolute;right:8px;top:8px;width:26px;height:26px;border-radius:50%;border:1.5px solid rgba(29,27,23,.4);background:rgba(255,254,252,.94);color:var(--paper);display:none;place-items:center;pointer-events:none}
+.atile .ck .ico{width:14px;height:14px;stroke-width:2.4;opacity:0}
+.agrid.sel{user-select:none;-webkit-user-select:none}
+.agrid.sel .atile,.agrid.sel .atile>button.open{cursor:pointer}
+.agrid.sel .atile .ck{display:grid}
+.agrid.sel .atile .del{display:none}
+.agrid.sel .atile:hover img{transform:none}
+.atile.on::after{content:"";position:absolute;inset:0;border:3px solid var(--ink);border-radius:10px;pointer-events:none}
+.atile.on .ck{background:var(--ink);border-color:var(--ink)}
+.atile.on .ck .ico{opacity:1}
+.ac-r{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.selbar{position:sticky;bottom:calc(14px + var(--sb));z-index:20;display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:10px 12px 10px 18px;border:1px solid var(--line-2);border-radius:var(--r-lg);background:var(--paper);box-shadow:var(--sh-lg)}
+.selbar .g{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.selbar .g-r{margin-left:auto;display:flex;align-items:center;justify-content:flex-end;gap:8px 14px;flex-wrap:wrap}
+.selbar .n{font-size:13px;color:var(--ink-2);white-space:nowrap}
+.selbar .n b{font:400 22px/1 var(--serif);color:var(--ink);margin-right:5px}
+.selbar .lbl{margin-right:4px}
+.selbar .btn.cur:disabled{opacity:1;background:var(--sand-2);border-color:transparent;color:var(--ink-3)}
+.selbar .btn.cur .ico{width:14px;height:14px}
 .hrow{display:grid;grid-template-columns:120px 140px minmax(0,1fr) 110px;gap:12px;padding:12px 0;font-size:13px;border-bottom:1px solid var(--line);align-items:center}
 .hrow.h{padding:0 0 8px;border-bottom:1px solid var(--line-2)}
 .hrow .p{text-align:right;font:400 20px/1 var(--serif);color:var(--ok)}
@@ -553,6 +573,14 @@ dialog::backdrop{background:rgba(29,27,23,.25)}
   .v-hint{display:none}
   .viewer.info #vNext{right:20px}
   .v-info{left:12px;right:12px;width:auto}
+}
+@media (max-width:560px){
+  /* barra de mudar liga em três linhas curtas: contagem e cancelar · marcar · mover */
+  .selbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;padding:8px 8px 8px 14px}
+  .selbar .g-r{display:contents}
+  .selbar .x{grid-column:2;grid-row:1}
+  .selbar .g-m,.selbar .g-mv{grid-column:1/-1}
+  .selbar .btn.sm{padding:0 10px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
@@ -884,6 +912,9 @@ dialog::backdrop{background:rgba(29,27,23,.25)}
     <dt><span class="kbd">K</span> <span class="kbd">M</span> <span class="kbd">R</span></dt><dd>Vídeo: tocar ou pausar · som · repetir ao terminar</dd>
     <dt><span class="kbd">←</span> <span class="kbd">→</span> <span class="kbd">J</span> <span class="kbd">L</span></dt><dd>Voltar · avançar 10 s (proporcional abaixo de 3 min)</dd>
     <dt><span class="kbd">Shift</span> <span class="kbd">←</span> <span class="kbd">→</span></dt><dd>Com vídeo: passar as mídias</dd>
+    <h4>Perfil do ator</h4>
+    <dt><span class="kbd">Shift</span> + clique</dt><dd>Mudar liga: marcar o intervalo</dd>
+    <dt><span class="kbd">Esc</span></dt><dd>Sair do modo de marcar · voltar ao ranking</dd>
   </dl>
   <form method="dialog"><button class="btn primary">Fechar</button></form>
 </dialog>
@@ -1201,6 +1232,26 @@ function somaHoje(m){const d=localDay();if(!m.hoje||m.hoje.d!==d)m.hoje={d,n:0};
 function actorLabel(id){return id&&GAME.actors[id]?GAME.actors[id].name:'sem ator';}
 /* liga mais comum no acervo do ator: é a que um envio novo dele recebe */
 function actorCat(aid){const c={};Object.values(GAME.media).forEach(m=>{if(!m.deleted&&m.actorId===aid){const k=catOf(m);c[k]=(c[k]||0)+1;}});return Object.entries(c).sort((a,b)=>b[1]-a[1])[0]?.[0]||'main';}
+/* Troca de liga: o mesmo caminho pro perfil e pra tela cheia. Mídia sem ator só cabe
+   em C2BB. Quem mudou fica anotado em jogoSujo: a tela do jogo pode estar mostrando
+   essa mídia na liga antiga, e se confere quando volta a aparecer (revalidaJogo). */
+let jogoSujo=null;
+function moveLiga(ids,cat){
+  if(!LIGAS[cat])return 0;
+  const mudou=[];
+  ids.forEach(id=>{
+    const m=GAME.media[id];
+    if(!m||m.deleted||catOf(m)===cat)return;
+    if(cat!=='c2bb'&&!(m.actorId&&GAME.actors[m.actorId]))return;
+    setCat(m,cat);mudou.push(id);
+  });
+  if(mudou.length){
+    if(!jogoSujo)jogoSujo=new Set();
+    mudou.forEach(id=>jogoSujo.add(id));
+    saveGameSoon();updateModeCounts();
+  }
+  return mudou.length;
+}
 /* ---------- catálogo de obras ----------
    Uma obra é um vídeo. O código é a chave: vem da coluna Código quando o usuário digita,
    ou é gerado no import. Só vira obra o grupo que passa de OBRA_MIN_SEG, salvo código
@@ -1470,6 +1521,7 @@ function duelHint(){
   $('#gHint').innerHTML=`<span><b>←</b> A vence</span><span><b>→</b> B vence</span><span><b>↓</b> dispensa os dois</span><span>clique numa mídia: tela cheia com o acervo inteiro</span><span class="r">duelo ${String(count).padStart(3,'0')} · ${fmtInt(GAME.duels||0)} no total</span>`;
 }
 async function nextDuel(){
+  jogoSujo=null;   // tela nova: o que mudou de liga já entra certo
   if(liga==='c2bb')return startC2();
   if(gameMode==='sorteio')return startSorteio();
   phase=null;savePhase();
@@ -1525,7 +1577,7 @@ function faseAtiva(id){
 }
 function temSegundoTurno(){
   if(!phase||!phase.keep)return false;
-  return Object.keys(phase.keep).some(id=>phase.keep[id]&&!phase.dismissed[id]&&GAME.media[id]&&!GAME.media[id].deleted);
+  return Object.keys(phase.keep).some(id=>phase.keep[id]&&!phase.dismissed[id]&&phaseValid(id));
 }
 /* passa pro 2º turno quando o 1º acabou. devolve true se virou */
 function abreSegundoTurno(){
@@ -1663,7 +1715,7 @@ function nextC2(){
 function startC2(){
   const pool=c2Pool();
   phase=null;
-  if(!pool.length){savePhase();showEmpty('Nenhuma mídia na liga C2BB ainda.<br>Envie pela Biblioteca escolhendo a liga <b>C2BB</b> (o ator é opcional), ou mude a liga de uma mídia no painel de informações da tela cheia.');return;}
+  if(!pool.length){savePhase();showEmpty('Nenhuma mídia na liga C2BB ainda.<br>Envie pela Biblioteca escolhendo a liga <b>C2BB</b> (o ator é opcional), ou mova mídias no perfil do ator, em <b>Acervo · Mudar liga</b>.');return;}
   phase=newPhase('c2bb',[],{liga:'c2bb',def:null,defs:0});
   phase.ref=avgElo(pool);
   nextC2();
@@ -1699,12 +1751,14 @@ function endPhaseManual(){
 }
 const isSolo=()=>!!phase&&(phase.type==='sorteio'||phase.type==='c2bb');
 function nextSolo(){if(phase?.type==='c2bb')nextC2();else nextSorteio();}
-function phaseValid(id){const m=GAME.media[id];return !!(m&&!m.deleted);}
+/* a fase é sempre da liga ativa: mídia que mudou de liga no meio dela sai de cena */
+function phaseValid(id){const m=GAME.media[id];return !!(m&&!m.deleted&&inLiga(m));}
 function phaseList(){
   if(!phase)return[];
   const f=phase.filter;
   return phase.items.filter(id=>{
-    const m=GAME.media[id];if(!m||m.deleted)return false;
+    if(!phaseValid(id))return false;
+    const m=GAME.media[id];
     if(!faseAtiva(id)&&id!==phase.cur)return false;   // some da tira assim que resolve
     if(f==='photo')return m.type!=='video';
     if(f==='video')return m.type==='video';
@@ -1740,6 +1794,7 @@ function renderStrip(box,ids,curId,opts){
 }
 function renderPhase(){
   if(!phase)return;
+  jogoSujo=null;
   // cada mídia compete uma vez: quando todas já foram pontuadas/dispensadas, a fase fecha sozinha
   if(phase.type==='sorteio'){
     if(!phaseValid(phase.cur)||!livreNoSorteio(phase.cur)||resolvidaNaFase(phase.cur))return nextSorteio();
@@ -2004,6 +2059,23 @@ async function startGameIfReady(){
   phase=null;await nextDuel();
 }
 function kickGameIfIdle(){if(!phase&&!$('#stage').classList.contains('hide'))return;if(!phase)nextDuel();}
+/* Chamado quando o jogo volta a aparecer (aba Jogo, tela cheia fechando) depois de
+   mídia trocar de liga. Só mexe se a tela estiver mostrando algo que mudou. */
+function revalidaJogo(){
+  if(!jogoSujo||vOpen||deciding)return;
+  const sujo=jogoSujo;jogoSujo=null;
+  if(phase){if(sujo.has(phase.cur)&&!phaseValid(phase.cur))renderPhase();return;}
+  if(duel.a&&duel.b&&!$('#stage').classList.contains('hide')){
+    const mexeu=aid=>[...sujo].some(id=>GAME.media[id]?.actorId===aid);
+    if(!mexeu(duel.a)&&!mexeu(duel.b))return;
+    const ok=duelActors();
+    if(ok.includes(duel.a)&&ok.includes(duel.b)){setStageActor('a',duel.a);setStageActor('b',duel.b);}
+    else nextDuel();
+    return;
+  }
+  /* tela vazia: se chegou mídia nesta liga, é como um envio novo */
+  if([...sujo].some(id=>GAME.media[id]&&inLiga(GAME.media[id])))kickGameIfIdle();
+}
 
 /* =====================================================================
    TELA CHEIA
@@ -2079,6 +2151,7 @@ function closeViewer(fromPop){
   if(!fromPop){try{if(history.state?.v)history.back();}catch(e){}}
   setTimeout(()=>{viewerClosing=false;},60);
   if(ctx.kind==='phase'&&phase)renderPhase();
+  if($('#jogo').classList.contains('on'))revalidaJogo();
 }
 document.addEventListener('fullscreenchange',()=>{if(!vOpen)return;fullReset();setTrack(false);if(!document.fullscreenElement&&fsByViewer){fsByViewer=false;closeViewer();}});
 function slideW(){return viewer.clientWidth||window.innerWidth||360;}
@@ -2114,8 +2187,9 @@ function vmeta(){
     ${temAtor&&nAtor>1?`<div class="acts"><button class="btn sm ghost" id="vLigaAll" style="flex:1">Levar as ${nAtor} de ${escapeHtml(actorName(m.actorId))} pra esta liga</button></div>`:''}`;
   $('#vActor')?.addEventListener('click',()=>{const n=actorName(m.actorId);closeViewer();showActorProfile(n);});
   $('#vDel').onclick=()=>viewerDelete(m.id);
-  $('#vLiga').onchange=e=>{setCat(m,e.target.value);saveGameSoon();toast(LIGAS[catOf(m)],m.name+' mudou de liga');updateModeCounts();vmeta();};
-  $('#vLigaAll')?.addEventListener('click',()=>{const c=catOf(m);let n=0;Object.values(GAME.media).forEach(x=>{if(!x.deleted&&x.actorId===m.actorId&&catOf(x)!==c){setCat(x,c);n++;}});saveGameSoon();toast(LIGAS[c],`${n} mídia(s) de ${actorName(m.actorId)} movida(s)`);updateModeCounts();vmeta();});
+  /* refreshAll redesenha o que estiver por baixo (perfil, biblioteca) com a liga nova */
+  $('#vLiga').onchange=e=>{if(moveLiga([m.id],e.target.value))toast(LIGAS[catOf(m)],m.name+' mudou de liga');refreshAll();vmeta();};
+  $('#vLigaAll')?.addEventListener('click',()=>{const c=catOf(m);const n=moveLiga(Object.values(GAME.media).filter(x=>!x.deleted&&x.actorId===m.actorId).map(x=>x.id),c);toast(LIGAS[c],`${n} mídia${n===1?'':'s'} de ${actorName(m.actorId)} movida${n===1?'':'s'}`);refreshAll();vmeta();});
   // tira
   const ph=vCtx.kind==='phase'&&phase;
   if(!(ph&&isSolo()))renderStrip($('#vStrip'),viewerItems.map(x=>x.id),m.id,{go:id=>goSlide(viewerItems.findIndex(x=>x.id===id)),sc:ph?phase.scored:null,ds:ph?phase.dismissed:null});
@@ -2634,8 +2708,11 @@ $('#platSelect').addEventListener('change',e=>{platFilter=e.target.value;renderR
    PERFIL DO ATOR
    ===================================================================== */
 let currentProfile=null,profChartMode='rank',profTab='photo',profHistAll=false,profMonth=null,profCompare=[],profCmpOpen=false,profCmpQ='';
+/* profSel: null fora do modo de marcar; Set de ids de mídia dentro dele.
+   Sobrevive à troca Fotos/Vídeos, então dá pra marcar dos dois e mover de uma vez. */
+let profSel=null,profSelAnc=null;
 const CMP_MAX=4,CMP_COLORS=['#B5603A','#4E7A6B','#8A6CA8','#C08A2E'];
-function showActorProfile(name){profTab='photo';profHistAll=false;profMonth=null;profCompare=[];profCmpOpen=false;profCmpQ='';switchView('atores');openActorProfile(name);}
+function showActorProfile(name){profTab='photo';profHistAll=false;profMonth=null;profCompare=[];profCmpOpen=false;profCmpQ='';profSel=null;profSelAnc=null;switchView('atores');openActorProfile(name);}
 function buildMonthRange(s,e){const[sy,sm]=s.split('-').map(Number),[ey,em]=e.split('-').map(Number);const out=[];let y=sy,m=sm;while(y<ey||(y===ey&&m<=em)){out.push(`${y}-${String(m).padStart(2,'0')}`);if(++m>12){m=1;y++;}}return out;}
 /* séries mensais do ator: pontos, fatia do mês, posição no ranking e acumulado */
 function profSeries(name){
@@ -2795,6 +2872,13 @@ function openActorProfile(name){
   const pMax=pEntries[0]?.[1]||1,pTot=pEntries.reduce((s,[,v])=>s+v,0)||1;
   const w=actor.wins||0,l=actor.losses||0,g=w+l;
   const tabList=profTab==='video'?videos:photos;
+  /* ligas do acervo: o chip só aparece quando foge do padrão (tudo em Principal) */
+  const ligaN={};allMedia.forEach(m=>{const c=catOf(m);ligaN[c]=(ligaN[c]||0)+1;});
+  const ligasAtor=Object.keys(LIGAS).filter(k=>ligaN[k]);
+  const ligaChip=ligasAtor.length>1?`<span class="chip">${ligasAtor.map(k=>`${LIGAS[k]} ${ligaN[k]}`).join(' · ')}</span>`
+    :ligasAtor[0]&&ligasAtor[0]!=='main'?`<span class="chip">Liga ${LIGAS[ligasAtor[0]]}</span>`:'';
+  const ligaTag=m=>catOf(m)==='main'?'':' · '+LIGAS[catOf(m)];
+  if(profSel){const vivos=new Set(allMedia.map(m=>m.id));[...profSel].forEach(id=>{if(!vivos.has(id))profSel.delete(id);});}
   const hist=profHistAll?sorted:sorted.slice(0,12);
   /* candidatos a comparação: quem tem ponto, menos o próprio, mais pontuados primeiro */
   /* todo mundo que tem ponto, sem corte: a busca precisa alcançar o elenco inteiro */
@@ -2815,6 +2899,7 @@ function openActorProfile(name){
         ${actor.elo?`<span class="chip">ELO ${fmtInt(actor.elo)}</span>`:''}
         ${g?`<span class="chip">${w}V ${l}D · ${Math.round(w/g*100)}%</span>`:''}
         <span class="chip">${photos.length} foto${photos.length!==1?'s':''}${videos.length?` · ${videos.length} vídeo${videos.length!==1?'s':''}`:''} · limite ${ti.limit}</span>
+        ${ligaChip}
         ${ti.over?'<span class="chip clay">acima do limite de mídia</span>':''}
         ${parecidos.length?`<button type="button" class="chip warn" id="profDup">nome parecido: ${parecidos.map(escapeHtml).join(' · ')}</button>`:''}
       </div>
@@ -2875,8 +2960,12 @@ function openActorProfile(name){
   <section class="sec">
     <div class="sec-head"><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap"><span class="sec-t">Acervo</span>
       <div class="seg" id="profTabs"><button data-pt="photo" class="${profTab==='photo'?'on':''}">Fotos · ${photos.length}</button><button data-pt="video" class="${profTab==='video'?'on':''}">Vídeos · ${videos.length}</button></div></div>
-      <span class="muted" style="font-size:12px">ordenado por ELO · clique abre em tela cheia</span></div>
-    ${tabList.length?`<div class="agrid">${tabList.map((m,i)=>`<div class="atile" data-i="${i}"><button type="button" class="open" aria-label="Abrir ${escapeHtml(m.name)}"><img data-mid="${m.id}" data-size="480" alt=""></button><span class="b-tl pill">#${mediaPos(m)||'—'}</span><span class="b-br pill">${fmtInt(m.elo||1500)}</span>${m.type==='video'&&m.durationSec?`<span class="b-bl pill vid">▶ ${fmtSec(m.durationSec)}</span>`:''}<button type="button" class="del" data-del="${m.id}" aria-label="Excluir ${escapeHtml(m.name)}">${ICON.trash}</button></div>`).join('')}</div>`:`<div class="empty">Nenhum${profTab==='video'?' vídeo':'a foto'}.</div>`}
+      <div class="ac-r">${profSel
+        ?`<span class="muted" style="font-size:12px">clique marca${isDesktop()?' · shift+clique marca o intervalo':''}</span>`
+        :`<span class="muted" style="font-size:12px">ordenado por ELO · clique abre em tela cheia</span>${allMedia.length?'<button class="btn sm" id="profSelBtn">Mudar liga</button>':''}`}</div></div>
+    ${tabList.length?`<div class="agrid${profSel?' sel':''}">${tabList.map((m,i)=>{const on=!!profSel&&profSel.has(m.id);
+      return `<div class="atile${on?' on':''}" data-i="${i}" data-sid="${m.id}"><button type="button" class="open" aria-label="${profSel?'Marcar':'Abrir'} ${escapeHtml(m.name)}"${profSel?` aria-pressed="${on}"`:''}><img data-mid="${m.id}" data-size="480" alt=""></button><span class="b-tl pill">#${mediaPos(m)||'—'}${ligaTag(m)}</span><span class="b-br pill">${fmtInt(m.elo||1500)}</span>${m.type==='video'&&m.durationSec?`<span class="b-bl pill vid">▶ ${fmtSec(m.durationSec)}</span>`:''}<span class="ck">${ICON.check}</span><button type="button" class="del" data-del="${m.id}" aria-label="Excluir ${escapeHtml(m.name)}">${ICON.trash}</button></div>`;}).join('')}</div>`:`<div class="empty">Nenhum${profTab==='video'?' vídeo':'a foto'}.</div>`}
+    ${profSel?'<div class="selbar" id="profSelBar" role="toolbar" aria-label="Mudar liga das mídias marcadas"></div>':''}
   </section>
   ${sorted.length?`<section class="sec"><div class="sec-t">Histórico de pontos</div><div>
     <div class="hrow h lbl"><span>Data</span><span>Plataforma</span><span>Produtora</span><span style="text-align:right">Pontos</span></div>
@@ -2954,7 +3043,54 @@ function openActorProfile(name){
   });
   $('#profTabs').onclick=e=>{const b=e.target.closest('[data-pt]');if(!b)return;profTab=b.dataset.pt;openActorProfile(name);};
   $('#histMore')?.addEventListener('click',()=>{profHistAll=true;openActorProfile(name);});
-  box.querySelectorAll('.atile').forEach(t=>{t.querySelector('.open').onclick=()=>openMediaViewer(tabList,+t.dataset.i);});
+  /* ---------- mudar liga: marcar e mover ----------
+     Marcar só repinta tiles e barra; redesenhar o perfil inteiro a cada clique
+     recarregaria as imagens e o gráfico. */
+  const marcadas=()=>allMedia.filter(m=>profSel.has(m.id));
+  const pintaSel=()=>{
+    if(!profSel)return;
+    box.querySelectorAll('.atile[data-sid]').forEach(t=>{const on=profSel.has(t.dataset.sid);t.classList.toggle('on',on);t.querySelector('.open').setAttribute('aria-pressed',on);});
+    const bar=$('#profSelBar');if(!bar)return;
+    const s=marcadas(),nF=s.filter(m=>m.type!=='video').length,nV=s.length-nF;
+    const tabTodas=tabList.length>0&&tabList.every(m=>profSel.has(m.id)),todas=allMedia.every(m=>profSel.has(m.id));
+    const doisTipos=photos.length>0&&videos.length>0;
+    const tipo=profTab==='video'?'vídeos':'fotos';
+    bar.innerHTML=`<span class="n"><b>${s.length}</b>${s.length===1?'marcada':'marcadas'}${nF&&nV?` · ${nF} foto${nF>1?'s':''}, ${nV} vídeo${nV>1?'s':''}`:''}</span>
+      <div class="g g-m">${doisTipos&&tabList.length?`<button type="button" class="btn ghost sm" data-sa="tab">${tabTodas?'Desmarcar':'Marcar'} ${tipo} · ${tabList.length}</button>`:''}
+      <button type="button" class="btn ghost sm" data-sa="all">${todas?'Desmarcar tudo':'Marcar tudo · '+allMedia.length}</button></div>
+      <div class="g-r"><div class="g g-mv"><span class="lbl">Mover para</span>${Object.entries(LIGAS).map(([k,l])=>{const ja=s.length>0&&s.every(m=>catOf(m)===k);
+        return `<button type="button" class="btn sm${ja?' cur':''}" data-mv="${k}" ${!s.length||ja?'disabled':''}>${ja?ICON.check:''}${l}</button>`;}).join('')}</div>
+      <button type="button" class="btn ghost sm x" data-sa="cancel">Cancelar</button></div>`;
+  };
+  $('#profSelBtn')?.addEventListener('click',()=>{profSel=new Set();profSelAnc=null;openActorProfile(name);});
+  $('#profSelBar')?.addEventListener('click',e=>{
+    const b=e.target.closest('[data-sa],[data-mv]');if(!b||b.disabled||!profSel)return;
+    const sa=b.dataset.sa;
+    if(sa==='cancel'){profSel=null;profSelAnc=null;openActorProfile(name);return;}
+    if(sa==='tab'||sa==='all'){
+      const alvo=sa==='tab'?tabList:allMedia,tira=alvo.every(m=>profSel.has(m.id));
+      alvo.forEach(m=>tira?profSel.delete(m.id):profSel.add(m.id));
+      pintaSel();return;
+    }
+    const cat=b.dataset.mv,n=moveLiga(marcadas().map(m=>m.id),cat);
+    profSel=null;profSelAnc=null;
+    openActorProfile(name);
+    toast(LIGAS[cat],n?`${n} mídia${n===1?'':'s'} de ${name} movida${n===1?'':'s'}`:'nada mudou');
+  });
+  pintaSel();
+  box.querySelectorAll('.atile').forEach(t=>{t.querySelector('.open').onclick=e=>{
+    const i=+t.dataset.i;
+    if(!profSel){openMediaViewer(tabList,i);return;}
+    const id=tabList[i].id;
+    /* shift+clique: marca tudo entre o último clique e este, na aba atual */
+    if(e.shiftKey&&profSelAnc&&profSelAnc.tab===profTab&&tabList[profSelAnc.i]){
+      const a=Math.min(profSelAnc.i,i),z=Math.max(profSelAnc.i,i);
+      for(let k=a;k<=z;k++)profSel.add(tabList[k].id);
+    }else if(profSel.has(id))profSel.delete(id);
+    else profSel.add(id);
+    profSelAnc={tab:profTab,i};
+    pintaSel();
+  };});
   box.querySelectorAll('[data-del]').forEach(b=>b.onclick=async e=>{e.stopPropagation();if(await deleteMedia(b.dataset.del))openActorProfile(name);});
   $('#actorUpInput').onchange=async e=>{
     const files=[...e.target.files];e.target.value='';if(!files.length)return;
@@ -3411,6 +3547,7 @@ function switchView(v){
   if(v==='biblioteca'){fillUpActors();fillLibActorFilter();renderLibrary();}
   if(v==='lancar'){fillNames();regUI();}
   if(v!=='atores')currentProfile=null;
+  if(v==='jogo')revalidaJogo();
   window.scrollTo(0,0);
 }
 $$('.navb').forEach(b=>b.onclick=()=>switchView(b.dataset.v));
@@ -3432,7 +3569,9 @@ addEventListener('keydown',e=>{
   if(['1','2','3','4'].includes(e.key)){switchView(VIEWS[+e.key-1]);return;}
   if(e.key==='?'){$('#keysDlg').showModal();return;}
   if(e.key==='/'&&$('#ranking').classList.contains('on')){e.preventDefault();$('#rankSearch').focus();return;}
-  if(e.key==='Escape'&&$('#atores').classList.contains('on')){switchView('ranking');return;}
+  if(e.key==='Escape'&&$('#atores').classList.contains('on')){
+    if(profSel&&currentProfile){profSel=null;profSelAnc=null;openActorProfile(currentProfile);return;}   // Esc sai do modo de marcar antes de sair do perfil
+    switchView('ranking');return;}
   if(!$('#jogo').classList.contains('on'))return;
   if(phase){
     if(e.key==='ArrowLeft'){e.preventDefault();phaseGo(-1);}
