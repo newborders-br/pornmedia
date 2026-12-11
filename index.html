@@ -1124,6 +1124,8 @@ async function openFolder(fid){
   const pf=await findFile(PONTO_FILE,'application/json');
   if(pf){pontoFileId=pf.id;const lj=await driveJson(`https://www.googleapis.com/drive/v3/files/${pf.id}?alt=media`);LEDGER={version:'2.0',reguaV:lj.reguaV||1,events:Array.isArray(lj.events)?lj.events:[],watches:Array.isArray(lj.watches)?lj.watches:[]};log(`Ledger carregado: ${LEDGER.events.length} evento(s).`);await migraRegua();}
   else{pontoFileId=null;LEDGER={version:'2.0',reguaV:2,events:[],watches:[]};log('Sem ledger. Será criado ao salvar.');}
+  /* grava o ponto de ELO do dia já ao abrir, sem esperar a primeira decisão */
+  if(gameFileId&&!(GAME.eloHist&&GAME.eloHist.c&&GAME.eloHist.c[localDay()]))saveGameSoon();
   const nObras=ensureObraCodes();
   if(nObras){log(`${nObras} obra(s) catalogada(s) a partir do histórico.`);savePontoSoon();}
   setSave('ok','salvo');
