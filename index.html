@@ -1121,16 +1121,42 @@ async function openFolder(fid){
   if(gf){gameFileId=gf.id;const loaded=await driveJson(`https://www.googleapis.com/drive/v3/files/${gf.id}?alt=media`);GAME={...freshGame(),...loaded,media:{...(loaded.media||{})},actors:{...(loaded.actors||{})},obras:{...(loaded.obras||{})},history:[...(loaded.history||[])]};const rolled=ensureDailySession();mergeUsed();log('Estado do jogo carregado.'+(rolled?' Novo dia: rodada renovada.':''));if(rolled)saveGameSoon();}
   else{gameFileId=null;GAME=freshGame();GAME.folderId=fid;log('Sem estado do jogo. Será criado ao salvar.');}
   const pf=await findFile(PONTO_FILE,'application/json');
-  if(pf){pontoFileId=pf.id;const lj=await driveJson(`https://www.googleapis.com/drive/v3/files/${pf.id}?alt=media`);LEDGER={version:'2.0',events:Array.isArray(lj.events)?lj.events:[],watches:Array.isArray(lj.watches)?lj.watches:[]};log(`Ledger carregado: ${LEDGER.events.length} evento(s).`);}
-  else{pontoFileId=null;LEDGER={version:'2.0',events:[],watches:[]};log('Sem ledger. Será criado ao salvar.');}
+  if(pf){pontoFileId=pf.id;const lj=await driveJson(`https://www.googleapis.com/drive/v3/files/${pf.id}?alt=media`);LEDGER={version:'2.0',reguaV:lj.reguaV||1,events:Array.isArray(lj.events)?lj.events:[],watches:Array.isArray(lj.watches)?lj.watches:[]};log(`Ledger carregado: ${LEDGER.events.length} evento(s).`);await migraRegua();}
+  else{pontoFileId=null;LEDGER={version:'2.0',reguaV:2,events:[],watches:[]};log('Sem ledger. Será criado ao salvar.');}
   const nObras=ensureObraCodes();
   if(nObras){log(`${nObras} obra(s) catalogada(s) a partir do histórico.`);savePontoSoon();}
   setSave('ok','salvo');
   prefetchThumbs();
   refreshAll();await startGameIfReady();
 }
+/* Régua 1 → 2, uma vez só: recalcula pela régua atual as sessões que têm tempo gravado
+   (assistido_seg já traz nível e fotos), mantendo o bônus. O ponto antigo fica em ponto_v1
+   e o ledger inteiro é copiado antes pra ponto_state_backup_regua1.json. Linhas sem tempo
+   (planilha antiga, jogo) ficam como estão. */
+const REGUA_MUDOU=['pc-off','pc-on','cabine','twitter','mobile'];
+async function migraRegua(){
+  if((LEDGER.reguaV||1)>=2)return;
+  const alvo=LEDGER.events.filter(e=>REGUA_MUDOU.includes(canonicalPlatform(e.plataforma))&&Number(e.assistido_seg)>0);
+  if(alvo.length){
+    try{await saveJsonFile('ponto_state_backup_regua1.json',LEDGER,null);}
+    catch(e){log('Cópia do ledger falhou, recálculo da régua adiado: '+e.message);return;}
+    alvo.forEach(e=>{const pts=sessPoints(Number(e.assistido_seg),canonicalPlatform(e.plataforma));if(pts==null)return;
+      if(e.ponto_v1==null)e.ponto_v1=e.ponto;e.ponto=pts*(1+(Number(e.bonus)||0));});
+  }
+  LEDGER.reguaV=2;savePontoSoon();
+  log(`Régua nova: ${alvo.length} sessão(ões) recalculada(s). Cópia em ponto_state_backup_regua1.json.`);
+}
+/* histórico do ELO do ator: um ponto por ator por dia (o do dia vai sendo sobrescrito)
+   e os cortes de tier do dia, pro gráfico do perfil desenhar as faixas */
+function gravaEloDia(){try{
+  const d=localDay(),rows=actorTierRows();if(!rows.length)return;
+  const H=GAME.eloHist||(GAME.eloHist={c:{},a:{}});
+  const c=tierCortes();H.c[d]=['S','A','B','C','D'].map(t=>c[t]!=null?Math.round(c[t]*10)/10:null);
+  rows.forEach(r=>{const l=H.a[r.name]||(H.a[r.name]=[]);const v=Math.round(r.elo*10)/10;
+    if(l.length&&l[l.length-1][0]===d)l[l.length-1][1]=v;else l.push([d,v]);});
+}catch(e){}}
 let gT=null,pT=null;
-function saveGameSoon(){if(!accessToken)return;setSave('saving','salvando…');clearTimeout(gT);gT=setTimeout(async()=>{try{GAME.updatedAt=new Date().toISOString();GAME.folderId=folderId;gameFileId=await saveJsonFile(GAME_FILE,GAME,gameFileId);setSave('ok','salvo '+nowHM());}catch(e){setSave('err','erro ao salvar');log('Erro salvar jogo: '+e.message);}},700);}
+function saveGameSoon(){gravaEloDia();if(!accessToken)return;setSave('saving','salvando…');clearTimeout(gT);gT=setTimeout(async()=>{try{GAME.updatedAt=new Date().toISOString();GAME.folderId=folderId;gameFileId=await saveJsonFile(GAME_FILE,GAME,gameFileId);setSave('ok','salvo '+nowHM());}catch(e){setSave('err','erro ao salvar');log('Erro salvar jogo: '+e.message);}},700);}
 async function saveSessionNow(){
   lsSaveUsed();if(!accessToken)return;
   try{clearTimeout(gT);GAME.updatedAt=new Date().toISOString();GAME.folderId=folderId;gameFileId=await saveJsonFile(GAME_FILE,GAME,gameFileId);setSave('ok','salvo '+nowHM());}catch(e){log('Erro salvar rodada: '+e.message);}
@@ -1160,20 +1186,22 @@ function fmtNum(n){const x=Number(n)||0;
 function canonicalPlatform(v){const raw=cleanCell(v).replace(/\s+/g,' ');const k=raw.toLowerCase();const map={'pc off':'pc-off','pcoff':'pc-off','pc-off':'pc-off','pc on':'pc-on','pcon':'pc-on','pc-on':'pc-on','pc onr':'pc-onr','pconr':'pc-onr','pc-onr':'pc-onr','telegram':'telegram','telegram full':'telegram full','telegram-only':'telegram only','telegram only':'telegram only','tv full':'tv full','tv live':'tv live','aloha':'aloha','foto':'fotos','fotos':'fotos','photo':'fotos','photos':'fotos','twitter':'twitter','x':'twitter','pornmedia':'PornMedia','tg':'telegram','tg 1':'telegram','tg 2':'telegram','tg 3':'telegram','telegram 1':'telegram','telegram 2':'telegram','telegram 3':'telegram','mobile':'mobile','celular':'mobile','cel':'mobile','tv':'tv full','telegram-full':'telegram full'};return map[k]||(LIVE_RULES[k]?k:(raw||'—'));}
 function platformGroupName(v){const p=canonicalPlatform(v);const k=String(p||'').toLowerCase();if(k==='telegram'||k==='telegram full'||k==='telegram only'||k==='telegram-only')return 'telegram';return p;}
 /* Régua. 'legacy' = só existe pra entender dados antigos, não aparece no Registrar.
-   Os pontos ficam gravados em cada linha, então mexer aqui NÃO recalcula o passado. */
+   Os pontos ficam gravados em cada linha, então mexer aqui NÃO recalcula o passado.
+   Régua 2 (dez/2026): pc-off 3s, pc-on 5s, cabine 10s, twitter e mobile 15s. A troca da
+   régua 1 pra 2 recalculou uma vez as sessões com tempo gravado (migraRegua). */
 const SEG_FOTO=10;   // uma foto equivale a 10 segundos na régua da plataforma
 const LIVE_RULES={
-  'pc-off':{kind:'secondsDivisor',value:2,label:'2s = 1 ponto',skip:true,fotos:true},
-  'pc-on':{kind:'secondsDivisor',value:3,label:'3s = 1 ponto',skip:true,fotos:true},
+  'pc-off':{kind:'secondsDivisor',value:3,label:'3s = 1 ponto',skip:true,fotos:true},
+  'pc-on':{kind:'secondsDivisor',value:5,label:'5s = 1 ponto',skip:true,fotos:true},
   'tv full':{kind:'secondsDivisor',value:5,label:'5s = 1 ponto',skip:true},
   'PornMedia':{kind:'secondsDivisor',value:10,label:'10s = 1 ponto · foto = 1',fotos:true},
   'pc-onr':{kind:'secondsDivisor',value:15,label:'15s = 1 ponto',skip:true,fotos:true},
-  'cabine':{kind:'secondsDivisor',value:7.5,label:'7,5s = 1 ponto · 8 pts/min',skip:true,fotos:true},
+  'cabine':{kind:'secondsDivisor',value:10,label:'10s = 1 ponto · 6 pts/min',skip:true,fotos:true},
   /* Telegram é UMA plataforma. O nível entra multiplicando o tempo na digitação:
      nível 1 = tempo como é · nível 2 = ×2 · nível 3 = ×3. */
   'telegram':{kind:'secondsDivisor',value:20,label:'20s = 1 ponto · nível entra no tempo (×1 ×2 ×3)',fotos:true},
-  'twitter':{kind:'secondsDivisor',value:20,label:'20s = 1 ponto',fotos:true},
-  'mobile':{kind:'secondsDivisor',value:20,label:'20s = 1 ponto',fotos:true},
+  'twitter':{kind:'secondsDivisor',value:15,label:'15s = 1 ponto',fotos:true},
+  'mobile':{kind:'secondsDivisor',value:15,label:'15s = 1 ponto',fotos:true},
   'tv live':{kind:'pointsPerMinute',value:20,label:'20 pts/min'},
   'aloha':{kind:'pointsPerMinute',value:2,label:'2 pts/min'},
   'telegram full':{kind:'secondsDivisor',value:5,label:'5s = 1 ponto',skip:true,legacy:true},
@@ -1223,7 +1251,12 @@ function mediaPool(kind,cat=null){return Object.values(GAME.media).filter(m=>!m.
 function mediaRanked(kind,cat=null){return mediaPool(kind,cat).sort((x,y)=>(y.elo||1500)-(x.elo||1500));}
 /* posição e tier contam só dentro da liga da mídia */
 function mediaPos(m){const arr=mediaRanked(mediaKind(m),catOf(m));return arr.findIndex(x=>x.id===m.id)+1;}
-function mediaTier(m){const tot=mediaPool(mediaKind(m),catOf(m)).length||1;const p=(mediaPos(m)||tot)/tot;return p<=.06?'S':p<=.2?'A':p<=.45?'B':p<=.75?'C':'D';}
+/* julgada = 2+ decisões. Antes disso a mídia é "nova": sem tier, e fora da conta dos outros */
+function julgada(m){return (m.wins||0)+(m.losses||0)>=2;}
+function mediaTier(m){if(!julgada(m))return 'nova';
+  const arr=mediaRanked(mediaKind(m),catOf(m)).filter(julgada),tot=arr.length||1,i=arr.findIndex(x=>x.id===m.id);
+  const p=(i<0?tot:i+1)/tot;return p<=.06?'S':p<=.2?'A':p<=.45?'B':p<=.75?'C':'D';}
+function tierTxt(t){return t==='nova'?'nova':'Tier '+t;}
 function mediaLabel(m){return mediaKind(m)==='video'?'Vídeo':'Foto';}
 function actorName(id){return GAME.actors[id]?.name||'—';}
 /* quantas vezes a mídia foi pontuada hoje, em qualquer modo (definir conta como uma) */
@@ -1369,7 +1402,14 @@ function renameActor(from,to){
   return{evs,midias,fundiu,to};
 }
 function actorMediaListByName(name){return Object.values(GAME.media).filter(m=>!m.deleted&&actorName(m.actorId)===name);}
-function actorAvgMediaElo(name){const rows=actorMediaListByName(name).filter(m=>m.type!=='video');const use=rows.length?rows:actorMediaListByName(name);if(!use.length)return 1500;return use.reduce((s,m)=>s+(Number(m.elo)||1500),0)/use.length;}
+/* ELO do ator (dez/2026): sai das mídias julgadas dele, não do duelo.
+   1500 + soma(ELO − 1500) ÷ (nº de julgadas + 2): com poucas mídias, puxa pra 1500. */
+function actorEloMap(){const s={};
+  Object.values(GAME.media).forEach(m=>{if(m.deleted||!m.actorId||!GAME.actors[m.actorId]||!julgada(m))return;
+    const nm=GAME.actors[m.actorId].name,r=s[nm]||(s[nm]={d:0,n:0,dec:0});r.d+=(Number(m.elo)||1500)-1500;r.n++;r.dec+=(m.wins||0)+(m.losses||0);});
+  const out={};Object.entries(s).forEach(([nm,r])=>{out[nm]={elo:1500+r.d/(r.n+2),n:r.n,dec:r.dec};});return out;}
+function actorEloByName(name){return actorEloMap()[name]?.elo??null;}
+function actorElo(aid){const a=GAME.actors[aid];return a?actorEloByName(a.name):null;}
 function isPornMediaEvent(e){return String(e.plataforma||'').toLowerCase()==='pornmedia'||String(e.source||'').toLowerCase()==='pornmedia';}
 function currentMonthKey(){return monthKey(todayBR());}
 function actorPornMediaPoints(name,mode='month'){
@@ -1381,14 +1421,26 @@ function actorPornMediaPoints(name,mode='month'){
     return sum+(Number(e.ponto)||0);
   },0);
 }
-function actorTierScore(name){const month=actorPornMediaPoints(name,'month');const last60=actorPornMediaPoints(name,'60d');const base=month>0?month:last60*0.5;const avg=actorAvgMediaElo(name);return{score:base*(avg/1500),base,month,last60,avgElo:avg};}
+/* Tier do ator = posição no ELO do ator, entre quem tem mídia julgada.
+   S 10% · A até 30% · B até 55% · C até 80% · D até 95% · E os últimos 5% (limite 0),
+   mas só cai no E quem tem 10+ decisões nas mídias; senão fica D. Sem mídia julgada: novo. */
 let tierRowsCache=null;
-function actorTierRows(){if(tierRowsCache)return tierRowsCache;const names=[...new Set([...Object.values(GAME.actors).map(a=>a.name),...LEDGER.events.filter(isPornMediaEvent).map(e=>e.nome)])].filter(Boolean);tierRowsCache=names.map(name=>({name,...actorTierScore(name),mediaCount:actorMediaListByName(name).length})).sort((a,b)=>b.score-a.score);setTimeout(()=>{tierRowsCache=null;},0);return tierRowsCache;}
-function actorPornTier(name){const rows=actorTierRows().filter(r=>r.score>0||r.mediaCount>0);const idx=rows.findIndex(r=>r.name===name);if(idx<0)return 'D';const p=(idx+1)/(rows.length||1);if(p<=.10)return 'S';if(p<=.30)return 'A';if(p<=.55)return 'B';if(p<=.80)return 'C';return 'D';}
-function tierMediaLimit(tier){const total=Object.values(GAME.media).filter(m=>!m.deleted).length;const pct={S:.10,A:.05,B:.025,C:.01,D:.005}[tier]||.005;const raw=total*pct;if(tier==='C'||tier==='D')return Math.max(1,Math.ceil(raw));return Math.max(1,Math.round(raw));}
-function actorTierInfo(name){const t=actorPornTier(name);const sc=actorTierScore(name);const count=actorMediaListByName(name).length;const lim=tierMediaLimit(t);return{tier:t,limit:lim,mediaCount:count,over:count>lim,...sc};}
+function actorTierRows(){if(tierRowsCache)return tierRowsCache;const M=actorEloMap();
+  const rows=Object.entries(M).map(([name,r])=>({name,...r})).sort((a,b)=>b.elo-a.elo),N=rows.length;
+  rows.forEach((r,i)=>{const p=(i+1)/N;r.tier=p<=.10?'S':p<=.30?'A':p<=.55?'B':p<=.80?'C':p<=.95?'D':(r.dec>=10?'E':'D');});
+  tierRowsCache=rows;setTimeout(()=>{tierRowsCache=null;},0);return rows;}
+function actorPornTier(name){return actorTierRows().find(r=>r.name===name)?.tier||'novo';}
+function tierMediaLimit(tier){const total=Object.values(GAME.media).filter(m=>!m.deleted).length;
+  if(tier==='E')return 0;if(tier==='novo')tier='B';
+  const raw=total*({S:.10,A:.05,B:.025,C:.01,D:.005}[tier]||.005);
+  return tier==='C'||tier==='D'?Math.max(1,Math.ceil(raw)):Math.max(1,Math.round(raw));}
+/* faixas de ELO de cada tier hoje: menor ELO de quem está em S, A, B, C e D */
+function tierCortes(){const c={};actorTierRows().forEach(r=>{if(r.tier!=='E'&&(c[r.tier]==null||r.elo<c[r.tier]))c[r.tier]=r.elo;});return c;}
+function actorTierInfo(name){const rows=actorTierRows(),r=rows.find(x=>x.name===name);const t=r?r.tier:'novo';
+  const count=actorMediaListByName(name).length,lim=tierMediaLimit(t);
+  return{tier:t,limit:lim,mediaCount:count,over:count>lim,elo:r?r.elo:null,julgadas:r?r.n:0,dec:r?r.dec:0,pos:r?rows.indexOf(r)+1:null,N:rows.length};}
 
-const LOSER_PEN=4,K_FOCUS=16,LS_PHASE='pm3Phase';
+const DUEL_PEN=1.5,K_ELO=16,LS_PHASE='pm3Phase';
 const MOSAIC_N=4,DUEL_MIN=4;
 let phase=null,phaseBusy=false,phaseTok=0;
 const phaseStash={};   // guarda a fase de cada modo pra ir e voltar sem perder o fluxo
@@ -1441,11 +1493,31 @@ function roundStats(){
 }
 function actorCool(id){const gap=count-(actorSeen[id]??-99);return gap>=4?1:0.15+0.85*(gap/4);}
 function wpickBy(list,wf){if(!list.length)return null;const ws=list.map(wf);let r=Math.random()*ws.reduce((a,b)=>a+b,0);for(let i=0;i<list.length;i++){r-=ws[i];if(r<=0)return list[i];}return list[list.length-1];}
-function actorEloPos(aid){return Object.values(GAME.actors).sort((x,y)=>(y.elo||1500)-(x.elo||1500)).findIndex(a=>a.id===aid)+1;}
+function actorEloPos(aid){const a=GAME.actors[aid];if(!a)return 0;const i=actorTierRows().findIndex(r=>r.name===a.name);return i<0?0:i+1;}
 function expct(a,b){return 1/(1+Math.pow(10,((b.elo||1500)-(a.elo||1500))/400));}
 function applyElo(w,l,k=32){const ew=expct(w,l),el=expct(l,w);w.elo=(w.elo||1500)+k*(1-ew);l.elo=(l.elo||1500)+k*(0-el);}
 function avgElo(list){return list.length?list.reduce((s,m)=>s+(Number(m.elo)||1500),0)/list.length:1500;}
-function eloFocus(m,score,ref){const E=1/(1+Math.pow(10,(ref-(m.elo||1500))/400));m.elo=(m.elo||1500)+K_FOCUS*(score-E);}
+/* ---------- ELO da mídia: régua por situação (dez/2026) ----------
+   Âncora fixa em 1500. Cada decisão é um teste contra o esperado naquela situação:
+   liga · fase (sorteio, vencedor, C2BB) · aparição (0 = estreia da mídia; 1ª, 2ª, 3ª, 4ª+ na fase).
+   O esperado vem da taxa real de aprovação contada em GAME.regua — conta decisões, não ELO,
+   então não persegue inflação — com um chute inicial que pesa como 20 decisões e some com os dados.
+   Aprovar o normal mexe pouco; dispensar de primeira mexe muito. Aprovar e depois dispensar
+   nunca tira ponto ("chega dessa"). */
+const REGUA_PRIOR=20,REGUA_P0=[.85,.85,.65,.55,.5];
+function eloE(elo,off=0){return 1/(1+Math.pow(10,(1500-(Number(elo)||1500)-off)/400));}
+function reguaKey(m,k){const f=phase&&phase.type==='winner'?'win':phase&&phase.type==='c2bb'?'c2bb':'sort';return catOf(m)+'|'+f+'|'+k;}
+function reguaTaxa(key){const r=(GAME.regua||{})[key]||[0,0],k=+key.split('|')[2];return (r[1]+REGUA_PRIOR*(REGUA_P0[k]??.5))/(r[0]+REGUA_PRIOR);}
+function reguaOff(key){const p=Math.min(.98,Math.max(.02,reguaTaxa(key)));return 400*Math.log10(p/(1-p));}
+function reguaConta(key,y){GAME.regua=GAME.regua||{};const r=GAME.regua[key]||[0,0];r[0]++;r[1]+=y;GAME.regua[key]=r;}
+/* qual aparição é esta (conta antes de decidir); estreia = mídia que nunca teve decisão */
+function situacao(m){if(!phase)return 1;phase.dec=phase.dec||{};const n=phase.dec[m.id]||0;phase.dec[m.id]=n+1;
+  return ((m.wins||0)+(m.losses||0))?Math.min(4,n+1):0;}
+function eloAprova(m,vezes=1){const key=reguaKey(m,situacao(m));
+  for(let i=0;i<vezes;i++){m.elo=(Number(m.elo)||1500)+K_ELO*(1-eloE(m.elo,reguaOff(key)));reguaConta(key,1);}}
+/* devolve true se contou como rejeição (perde ELO e ganha derrota) */
+function eloDispensa(m,jaAprovou){const key=reguaKey(m,situacao(m));const e=eloE(m.elo,reguaOff(key));reguaConta(key,0);
+  if(jaAprovou)return false;m.elo=(Number(m.elo)||1500)-K_ELO*e;return true;}
 function videoPts(sec){return (Number(sec)||0)/10;}   // PornMedia: 10s = 1 ponto, sem piso — vídeo curto conta seus segundos
 function mediaPts(m){return m.type==='video'?Math.max(0.1,videoPts(m.durationSec)):1;}   // foto = 1 pt (= 10s na régua do PornMedia)
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
@@ -1501,7 +1573,7 @@ function savePhase(){try{localStorage.setItem(LS_PHASE,JSON.stringify({day:local
 function actorStats(aid){
   const a=GAME.actors[aid]||{},full=allOfActor(aid),nv=full.filter(m=>m.type==='video').length,nf=full.length-nv;
   const w=a.wins||0,l=a.losses||0,g=w+l;
-  return [`ELO ${fmtInt(a.elo||1500)}`,`${w}V ${l}D${g?' · '+Math.round(w/g*100)+'%':''}`,[nf?`${nf} foto${nf>1?'s':''}`:'',nv?`${nv} vídeo${nv>1?'s':''}`:''].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');
+  return [`ELO ${fmtInt(actorElo(aid)??1500)}`,`${w}V ${l}D${g?' · '+Math.round(w/g*100)+'%':''}`,[nf?`${nf} foto${nf>1?'s':''}`:'',nv?`${nv} vídeo${nv>1?'s':''}`:''].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');
 }
 function setStageActor(side,aid){
   const el=side==='a'?$('#cA'):$('#cB');el.classList.remove('win','lose');
@@ -1534,8 +1606,9 @@ async function nextDuel(){
     else if(restam)showEmpty(`Acabaram os duelos desta rodada.<br>Ainda há <b>${restam}</b> mídia(s) no Sorteio.`+roundLine());
     else showRoundEnd();
     return;}
-  const a=wpickBy(ids,actorCool),ea=GAME.actors[a].elo||1500;
-  const rest=ids.filter(id=>id!==a).sort((x,y)=>Math.abs((GAME.actors[x].elo||1500)-ea)-Math.abs((GAME.actors[y].elo||1500)-ea));
+  const M=actorEloMap(),ev=id=>M[GAME.actors[id]?.name]?.elo??1500;
+  const a=wpickBy(ids,actorCool),ea=ev(a);
+  const rest=ids.filter(id=>id!==a).sort((x,y)=>Math.abs(ev(x)-ea)-Math.abs(ev(y)-ea));
   const near=Math.random()<.7?rest.slice(0,Math.max(3,Math.ceil(rest.length*.25))):rest;
   duel={a,b:wpickBy(near,actorCool)};count++;actorSeen[duel.a]=actorSeen[duel.b]=count;
   setGameChrome('duel');
@@ -1548,8 +1621,10 @@ function decide(side){
   if(deciding||phase||!duel.a||!duel.b)return;deciding=true;
   const wId=duel[side],lId=duel[side==='a'?'b':'a'];
   const aw=GAME.actors[wId],al=GAME.actors[lId];let gain=0;
-  if(aw&&al){const before=aw.elo||1500;applyElo(aw,al,24);gain=Math.round((aw.elo||1500)-before);aw.wins=(aw.wins||0)+1;al.losses=(al.losses||0)+1;}
-  Object.values(GAME.media).filter(m=>m.actorId===lId&&!m.deleted).forEach(m=>m.elo=(m.elo||1500)-LOSER_PEN);
+  /* o duelo não mexe mais no ELO do ator (ele sai das mídias); só conta V/D
+     e tira um pouco das mídias de quem perdeu, mais das de cima, só na liga do duelo */
+  if(aw&&al){aw.wins=(aw.wins||0)+1;al.losses=(al.losses||0)+1;}
+  Object.values(GAME.media).filter(m=>m.actorId===lId&&!m.deleted&&inLiga(m)).forEach(m=>m.elo=(Number(m.elo)||1500)-DUEL_PEN*2*eloE(m.elo));
   burnActor(lId);   // perdeu, já competiu: fora da rodada
   GAME.duels=(GAME.duels||0)+1;saveGameSoon();saveSessionNow();
   if(vOpen)closeViewer();
@@ -1595,11 +1670,10 @@ function startWinnerPhase(aid,info={}){
   phase=newPhase('winner',mine.map(m=>m.id),{actorId:aid,loser:info.loser||'',gain:info.gain||0});
   savePhase();renderPhase();
 }
-/* Sorteio: uma mídia por vez, tirada na hora.
-   foto dispensada some · foto pontuada volta pro bolo · vídeo sai pontuado ou não. */
-/* Mídia que já teve resposta nesta fase não volta a ser sorteada:
-   dispensada sai de vez, e vídeo pontuado também (vídeo aparece uma vez só).
-   Sem isso, o sorteio podia cair numa dispensada e o Pontuar virava um beco sem saída. */
+/* Sorteio: uma mídia por vez, tirada na hora. Dispensada sai do sorteio;
+   pontuada (foto ou vídeo) volta no turno seguinte. */
+/* Mídia que já teve resposta no turno não volta a ser sorteada nele: sem isso,
+   o sorteio podia cair numa dispensada e o Pontuar virava um beco sem saída. */
 function resolvidaNaFase(id){return phase?!faseAtiva(id):false;}
 /* ---------- sorteio por turnos ----------
    Cada turno tem no máximo TURNO_MAX mídias na mesa.
@@ -1730,7 +1804,7 @@ function phaseDefine(){
   if(!phase||phase.type!=='c2bb'||phaseBusy)return false;
   const m=GAME.media[phase.cur];if(!m||phase.def===m.id||phase.dismissed[m.id])return false;
   phaseBusy=true;setTimeout(()=>phaseBusy=false,220);
-  for(let k=0;k<3;k++)eloFocus(m,1,phase.ref||1500);
+  eloAprova(m,3);
   m.wins=(m.wins||0)+3;m.defs=(m.defs||0)+1;somaHoje(m);
   phase.scored[m.id]=(phase.scored[m.id]||0)+1;phase.def=m.id;phase.defs=(phase.defs||0)+1;
   const pts=mediaPts(m)*3;phase.pts+=pts;
@@ -1885,7 +1959,7 @@ function phaseMeta(){
   normPhase();
   const sc=phase.scored[m.id]||0,ds=!!phase.dismissed[m.id],isV=m.type==='video';
   const pode=faseAtiva(m.id);
-  $('#fpMeta').textContent=`${m.name} · #${mediaPos(m)||'—'} ${liga==='main'?'geral':'em '+LIGAS[catOf(m)]} · Tier ${mediaTier(m)} · ELO ${fmtInt(m.elo||1500)}${isV&&m.durationSec?' · '+fmtSec(m.durationSec):''}${hojeN(m)?` · pontuada ${hojeN(m)}× hoje`:''}`;
+  $('#fpMeta').textContent=`${m.name} · #${mediaPos(m)||'—'} ${liga==='main'?'geral':'em '+LIGAS[catOf(m)]} · ${tierTxt(mediaTier(m))} · ELO ${fmtInt(m.elo||1500)}${isV&&m.durationSec?' · '+fmtSec(m.durationSec):''}${hojeN(m)?` · pontuada ${hojeN(m)}× hoje`:''}`;
   const c2=phase.type==='c2bb';
   $('#fpDef').classList.toggle('hide',!c2);
   $('#fpSkip .lb').textContent=c2?'Recusar':'Dispensar';
@@ -1912,9 +1986,8 @@ function phaseScoreId(id,nivel=1){
   if(phase.dismissed[id]){toast('—','Essa mídia foi dispensada');return false;}
   if(!faseAtiva(id)){toast('—','Essa mídia já saiu do bolo');return false;}
   phaseBusy=true;setTimeout(()=>phaseBusy=false,220);
-  const n=1;   // vídeo e foto pontuam igual: uma vitória, e voltam
-  for(let k=0;k<n;k++)eloFocus(m,1,phase.ref||1500);
-  m.wins=(m.wins||0)+n;somaHoje(m);
+  eloAprova(m);   // vídeo e foto pontuam igual: uma vitória, e voltam
+  m.wins=(m.wins||0)+1;somaHoje(m);
   phase.scored[id]=(phase.scored[id]||0)+1;
   const pts=mediaPts(m);phase.pts+=pts;      // ponto é um só; o nível dobra o ELO
   if(m.actorId)creditPonto(actorName(m.actorId),pts);else toast('+'+fmtNum(pts),m.name);
@@ -1932,7 +2005,8 @@ function phaseDismissId(id){
   /* Aqui não há adversário: dispensar depois de já ter pontuado quer dizer "chega dessa",
      não "essa é ruim". Então só tira de circulação, sem mexer no ELO nem contar derrota.
      Dispensar sem ter pontuado continua sendo rejeição de verdade. */
-  if(!phase.scored[id]){eloFocus(m,0,phase.ref||1500);m.losses=(m.losses||0)+1;}
+  /* no sorteio, scored zera a cada turno: quem foi aprovada num turno anterior está em won */
+  if(eloDispensa(m,!!(phase.scored[id]||(phase.won&&phase.won[id]))))m.losses=(m.losses||0)+1;
   phase.dismissed[id]=true;phase.keep[id]=false;
   if(phase.type==='sorteio'&&phase.v===2){phase.perdeu=phase.perdeu||{};phase.perdeu[id]=true;}
   if(phase.type==='winner')markUsed([id]);
@@ -2164,7 +2238,7 @@ function vmeta(){
   const isV=m.type==='video';
   viewer.classList.toggle('isvideo',isV);
   $('#vName').textContent=m.name;
-  $('#vSub').textContent=`${actorLabel(m.actorId)} · ${mediaLabel(m).toLowerCase()} · #${mediaPos(m)||'—'} · Tier ${mediaTier(m)} · ELO ${fmtInt(m.elo||1500)}`;
+  $('#vSub').textContent=`${actorLabel(m.actorId)} · ${mediaLabel(m).toLowerCase()} · #${mediaPos(m)||'—'} · ${tierTxt(mediaTier(m))} · ELO ${fmtInt(m.elo||1500)}`;
   const hj=hojeN(m);$('#vHoje').textContent=hj?`pontuada ${hj}× hoje`:'';$('#vHoje').classList.toggle('hide',!hj);
   $('#vCount').innerHTML=`${vIdx+1} <span>/ ${viewerItems.length}</span>`;
   $('#vCount').classList.toggle('hide',viewerItems.length<2);
@@ -2627,7 +2701,7 @@ function renderRanking(){
   else list.innerHTML=rows.slice(0,300).map(r=>{
     const segs=Object.entries(r.plats).sort((a,b)=>b[1]-a[1]).map(([p,v])=>`<i style="width:${(v/(r.total||1)*100).toFixed(2)}%;background:${platColor(p)}" title="${escapeHtml(p)} · ${fmtNum(v)}"></i>`).join('');
     const ti=actorTierInfo(r.nome);
-    const sub=`Tier ${ti.tier} · ${ti.mediaCount}/${ti.limit} mídias${ti.over?' · acima do limite':''}`;
+    const sub=`Tier ${ti.tier}${ti.tier==='E'?' · apagar':''} · ${ti.mediaCount}/${ti.limit} mídias${ti.over&&ti.tier!=='E'?' · acima do limite':''}`;
     let d='',dc='';
     if(prevMap&&r.pos){const pr=prevMap[r.nome]?.rank;if(!pr){d='novo';dc='up';}else{const x=pr-r.pos;d=x>0?`▲ ${x}`:x<0?`▼ ${-x}`:'—';dc=x>0?'up':x<0?'dn':'';}}
     const fall=qdMap[r.nome];
@@ -2672,13 +2746,14 @@ function renderMoves(vk){
 const AR_MIN=5;
 function artistRows(){
   const posOf=new Map(Object.keys(LIGAS).flatMap(c=>mediaRanked('photo',c).map((m,i)=>[m.id,i+1])));
+  const EM=actorEloMap();
   return Object.values(GAME.actors).map(a=>{
     const med=Object.values(GAME.media).filter(m=>m.actorId===a.id&&!m.deleted);
     const ph=med.filter(m=>m.type!=='video'),vi=med.filter(m=>m.type==='video');
     const w=a.wins||0,l=a.losses||0,g=w+l;
     const acervo=ph.length?ph.reduce((s,m)=>s+(Number(m.elo)||1500),0)/ph.length:null;
     const best=ph.map(m=>posOf.get(m.id)).filter(Boolean).sort((x,y)=>x-y)[0]||null;
-    return{name:a.name,elo:a.elo||1500,w,l,g,pct:g?w/g:0,acervo,best,nPh:ph.length,nVi:vi.length};
+    return{name:a.name,elo:EM[a.name]?.elo??1500,w,l,g,pct:g?w/g:0,acervo,best,nPh:ph.length,nVi:vi.length};
   }).filter(r=>r.g>0||r.nPh||r.nVi);
 }
 function renderArtists(){
@@ -2707,7 +2782,7 @@ $('#platSelect').addEventListener('change',e=>{platFilter=e.target.value;renderR
 /* =====================================================================
    PERFIL DO ATOR
    ===================================================================== */
-let currentProfile=null,profChartMode='rank',profTab='photo',profHistAll=false,profMonth=null,profCompare=[],profCmpOpen=false,profCmpQ='';
+let currentProfile=null,profChartMode='acum',profTab='photo',profHistAll=false,profMonth=null,profCompare=[],profCmpOpen=false,profCmpQ='';
 /* profSel: null fora do modo de marcar; Set de ids de mídia dentro dele.
    Sobrevive à troca Fotos/Vídeos, então dá pra marcar dos dois e mover de uma vez. */
 let profSel=null,profSelAnc=null;
@@ -2787,7 +2862,40 @@ function cmpSeries(){
 function cmpLegend(cmps){
   return cmps.map(c=>`<span><i style="background:${c.color}"></i>${escapeHtml(c.name)}</span>`).join('');
 }
+/* ELO do ator dia a dia, com as faixas S–E desenhadas a partir dos cortes de cada dia */
+const TIER_FAIXA={S:'rgba(29,27,23,.16)',A:'rgba(29,27,23,.11)',B:'rgba(29,27,23,.07)',C:'rgba(29,27,23,.04)',D:'rgba(29,27,23,.015)',E:'rgba(181,96,58,.13)'};
+function eloChartHTML(name){
+  const H=GAME.eloHist||{c:{},a:{}},serie=(H.a[name]||[]).filter(p=>H.c[p[0]]);
+  if(!serie.length)return '<div class="empty">Sem histórico de ELO ainda. O app grava um ponto por dia a partir de hoje.</div>';
+  const W=900,Ht=300,pL=52,pR=34,pT=16,pB=30,n=serie.length;
+  const cortes=serie.map(p=>H.c[p[0]]);
+  const vals=[...serie.map(p=>p[1]),...cortes.flat().filter(v=>v!=null)];
+  let lo=Math.min(...vals),hi=Math.max(...vals);const pad=Math.max(8,(hi-lo)*.12);lo-=pad;hi+=pad;
+  const x=i=>pL+(n<2?(W-pL-pR)/2:i*(W-pL-pR)/(n-1));
+  const y=v=>Ht-pB-((v-lo)/Math.max(1e-9,hi-lo))*(Ht-pT-pB);
+  const half=n<2?(W-pL-pR)/2:(W-pL-pR)/(n-1)/2;
+  const lim=v=>Math.min(hi,Math.max(lo,v));
+  const faixas=serie.map((p,i)=>{const c=cortes[i],x0=Math.max(pL,x(i)-half),x1=Math.min(W-pR,x(i)+half);
+    const b=[hi,...c.map(v=>v==null?null:lim(v)),lo];const tiers=['S','A','B','C','D','E'];let out='',topo=hi;
+    tiers.forEach((t,k)=>{const base=k<5?b[k+1]:lo;if(base==null)return;const y0=y(topo),y1=y(base);
+      if(y1>y0)out+=`<rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${(x1-x0).toFixed(1)}" height="${(y1-y0).toFixed(1)}" fill="${TIER_FAIXA[t]}"/>`;topo=base;});
+    return out;}).join('');
+  const ult=cortes[n-1],marcas=['S','A','B','C','D','E'].map((t,k)=>{const top=k===0?hi:ult[k-1],base=k<5?ult[k]:lo;
+    if(top==null||base==null)return '';const m=(lim(top)+lim(base))/2;return `<text class="gt" x="${W-pR+8}" y="${(y(m)+4).toFixed(1)}">${t}</text>`;}).join('');
+  const path=n>1?'M'+serie.map((p,i)=>`${x(i).toFixed(1)} ${y(p[1]).toFixed(1)}`).join(' L'):'';
+  const ticks=[lo+pad,(lo+hi)/2,hi-pad].map(v=>Math.round(v));
+  const step=Math.ceil(n/10);
+  const dia=s=>s.slice(8,10)+'/'+s.slice(5,7);
+  return `<div class="lchart"><svg viewBox="0 0 ${W} ${Ht}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="ELO do ator por dia">
+    ${faixas}${marcas}
+    ${ticks.map(t=>`<text class="gt" x="${pL-10}" y="${(y(t)+4).toFixed(1)}" text-anchor="end">${t}</text>`).join('')}
+    ${path?`<path class="ln" d="${path}"/>`:''}
+    ${serie.map((p,i)=>`<circle class="dot" cx="${x(i).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="4"><title>${dia(p[0])} · ELO ${fmtInt(p[1])}</title></circle>`).join('')}
+    ${serie.map((p,i)=>i%step===0||i===n-1?`<text class="gx" x="${x(i).toFixed(1)}" y="${Ht-7}" text-anchor="middle">${dia(p[0])}</text>`:'').join('')}
+  </svg></div><div class="legend"><span>Faixas: cortes de tier de cada dia. O E é a faixa de baixo, em terracota.</span><span>desde ${dia(serie[0][0])}</span></div>`;
+}
 function profileChartHTML(name){
+  if(profChartMode==='elo')return eloChartHTML(name);
   const S=profSeries(name);
   if(!S)return '<div class="empty">Sem histórico de pontos para este ator.</div>';
   const cur=currentMonthKey(),cmps=cmpSeries(),comparando=cmps.length>0;
@@ -2896,11 +3004,11 @@ function openActorProfile(name){
       <div class="chips">
         <span class="chip ink">Tier ${ti.tier} · PornMedia</span>
         ${allRank?`<span class="chip">#${allRank} all time · ${allRankArr.length} atores</span>`:''}
-        ${actor.elo?`<span class="chip">ELO ${fmtInt(actor.elo)}</span>`:''}
+        ${ti.elo!=null?`<span class="chip">ELO ${fmtInt(ti.elo)}</span>`:''}
         ${g?`<span class="chip">${w}V ${l}D · ${Math.round(w/g*100)}%</span>`:''}
         <span class="chip">${photos.length} foto${photos.length!==1?'s':''}${videos.length?` · ${videos.length} vídeo${videos.length!==1?'s':''}`:''} · limite ${ti.limit}</span>
         ${ligaChip}
-        ${ti.over?'<span class="chip clay">acima do limite de mídia</span>':''}
+        ${ti.tier==='E'?'<span class="chip clay">tier E · apagar</span>':ti.over?'<span class="chip clay">acima do limite de mídia</span>':''}
         ${parecidos.length?`<button type="button" class="chip warn" id="profDup">nome parecido: ${parecidos.map(escapeHtml).join(' · ')}</button>`:''}
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -2919,9 +3027,9 @@ function openActorProfile(name){
     <div><div class="v">${last==='—'?'—':last.slice(0,5)}</div><div class="lbl l">última atividade</div></div>
   </section>
   <section class="sec">
-    <div class="sec-head"><div><div class="sec-t">Evolução mensal</div><div class="muted" style="font-size:13px;margin-top:6px">${{'pct':'Fatia do total de cada mês.','rank':'Posição dele no ranking de cada mês, do #1 pra baixo.','acum':'Posição no ranking histórico, mês a mês.'}[profChartMode]||'Pontos por mês.'} Clique num mês pra ver as plataformas dele.</div></div>
+    <div class="sec-head"><div><div class="sec-t">Evolução mensal</div><div class="muted" style="font-size:13px;margin-top:6px">${{'pct':'Fatia do total de cada mês.','rank':'Posição dele no ranking de cada mês, do #1 pra baixo.','acum':'Posição no ranking histórico, mês a mês.','elo':'ELO do ator por dia, com as faixas de tier de cada dia.'}[profChartMode]||'Pontos por mês.'}${profChartMode==='elo'?'':' Clique num mês pra ver as plataformas dele.'}</div></div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <div class="seg" id="profChartSeg"><button data-cm="rank" class="${profChartMode==='rank'?'on':''}">Ranking</button><button data-cm="acum" class="${profChartMode==='acum'?'on':''}"># all time</button><button data-cm="pts" class="${profChartMode==='pts'?'on':''}">Pontos</button><button data-cm="pct" class="${profChartMode==='pct'?'on':''}">% do mês</button></div>
+        <div class="seg" id="profChartSeg"><button data-cm="rank" class="${profChartMode==='rank'?'on':''}">Ranking</button><button data-cm="acum" class="${profChartMode==='acum'?'on':''}"># all time</button><button data-cm="pts" class="${profChartMode==='pts'?'on':''}">Pontos</button><button data-cm="pct" class="${profChartMode==='pct'?'on':''}">% do mês</button>${ti.elo!=null?`<button data-cm="elo" class="${profChartMode==='elo'?'on':''}">ELO</button>`:''}</div>
         <button class="btn ghost sm${profCompare.length?' on':''}" id="profCmpBtn" aria-expanded="${profCmpOpen}">Comparar${profCompare.length?' · '+profCompare.length:''}</button>
       </div></div>
     ${profCmpOpen?`<div class="cmp-panel" id="profCmpPanel">
@@ -2936,11 +3044,11 @@ function openActorProfile(name){
   <section class="two-col">
     <div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span class="lbl">Onde os pontos vêm · ${escapeHtml(platLabel)}</span>${profMonth?`<button class="btn ghost sm" id="profAllTime">all time</button>`:'<span class="chip">all time</span>'}</div>${pEntries.length?`<div class="pbars">${pEntries.map(([p,v])=>`<div class="pbar"><span class="sw" style="background:${platColor(p)}"></span><div style="min-width:0"><div class="nm">${escapeHtml(p)}</div><div class="track"><i style="width:${(v/pMax*100).toFixed(1)}%;background:${platColor(p)}"></i></div></div><span class="v"><b>${Math.round(v/pTot*100)}%</b> · ${fmtNum(v)}</span></div>`).join('')}</div>`:'<div class="muted" style="margin-top:12px;font-size:13px">Nenhum ponto ainda.</div>'}</div>
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px"><div><span class="lbl">Tier PornMedia</span><div class="muted" style="font-size:12px;margin-top:6px;max-width:260px">Pontos PornMedia do mês ponderados pelo ELO médio das fotos.</div></div><span class="tierbig">${ti.tier}</span></div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px"><div><span class="lbl">Tier PornMedia</span><div class="muted" style="font-size:12px;margin-top:6px;max-width:260px">Posição no ELO do ator, que sai das mídias julgadas dele.${ti.tier==='E'?' Limite 0: apagar.':''}</div></div><span class="tierbig"${ti.tier==='E'?' style="color:var(--clay)"':''}>${ti.tier}</span></div>
       <div class="tiergrid">
         <div><div class="v" style="${ti.over?'color:var(--clay)':''}">${ti.mediaCount}/${ti.limit}</div><div class="lbl l">mídias / limite</div></div>
-        <div><div class="v">${fmtNum(ti.month)}</div><div class="lbl l">PM no mês</div></div>
-        <div><div class="v">${fmtInt(ti.avgElo)}</div><div class="lbl l">ELO médio</div></div>
+        <div><div class="v">${ti.elo!=null?fmtInt(ti.elo):'—'}</div><div class="lbl l">ELO do ator</div></div>
+        <div><div class="v">${ti.pos?'#'+ti.pos+' de '+ti.N:'—'}</div><div class="lbl l">${ti.julgadas} mídia${ti.julgadas===1?'':'s'} julgada${ti.julgadas===1?'':'s'}</div></div>
       </div>
     </div>
   </section>
